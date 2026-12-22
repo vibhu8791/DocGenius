@@ -163,9 +163,32 @@ const userIconBtn = document.getElementById('userIconBtn');
 const userDropdown = document.getElementById('userDropdown');
 const mobileMenuBtn = document.getElementById('mobileMenuBtn');
 
-// Mobile Menu Toggle
+// Toast notification helper (replaces jarring browser alert dialogs)
+function showToast(message, type = 'info') {
+    let container = document.getElementById('toastContainer');
+    if (!container) {
+        container = document.createElement('div');
+        container.id = 'toastContainer';
+        container.className = 'toast-container';
+        container.setAttribute('role', 'status');
+        container.setAttribute('aria-live', 'polite');
+        document.body.appendChild(container);
+    }
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${type}`;
+    const icon = type === 'error' ? 'fa-exclamation-circle' : (type === 'success' ? 'fa-check-circle' : 'fa-info-circle');
+    toast.innerHTML = `<i class="fas ${icon}" aria-hidden="true"></i> <span>${escapeHtml(message)}</span>`;
+    container.appendChild(toast);
+    requestAnimationFrame(() => toast.classList.add('show'));
+    setTimeout(() => {
+        toast.classList.remove('show');
+        setTimeout(() => toast.remove(), 300);
+    }, 3500);
+}
+
+// Mobile Menu Toggle (mouse + keyboard accessible)
 if (mobileMenuBtn) {
-    mobileMenuBtn.addEventListener('click', () => {
+    const toggleMobileMenu = () => {
         const navMenu = document.querySelector('.nav-menu');
         if (navMenu) {
             const isVisible = window.getComputedStyle(navMenu).display !== 'none';
@@ -180,6 +203,18 @@ if (mobileMenuBtn) {
             navMenu.style.zIndex = '1000';
             mobileMenuBtn.classList.toggle('fa-bars');
             mobileMenuBtn.classList.toggle('fa-times');
+            mobileMenuBtn.setAttribute('aria-expanded', String(!isVisible));
+        }
+    };
+    mobileMenuBtn.setAttribute('role', 'button');
+    mobileMenuBtn.setAttribute('tabindex', '0');
+    mobileMenuBtn.setAttribute('aria-label', 'Toggle navigation menu');
+    mobileMenuBtn.setAttribute('aria-expanded', 'false');
+    mobileMenuBtn.addEventListener('click', toggleMobileMenu);
+    mobileMenuBtn.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggleMobileMenu();
         }
     });
 }
@@ -189,26 +224,113 @@ const heroText = document.getElementById('heroText');
 const forgotLink = document.querySelector('.forgot-link');
 const backToLogin = document.getElementById('backToLogin');
 const forgotPasswordForm = document.getElementById('forgotPasswordForm');
+const authForm = document.getElementById('authForm');
+const toggleAuth = document.getElementById('toggleAuth');
+const authTitle = document.getElementById('authTitle');
+const authSubmitBtn = document.getElementById('authSubmitBtn');
+const authFooterText = document.getElementById('authFooterText');
+const htmlUrlModal = document.getElementById('htmlUrlModal');
 
-function openAuthModal() {
+let isLoginMode = true;
+
+function closeAllModals() {
+    [loginModal, googleChooserModal, forgotPasswordModal, htmlUrlModal].forEach(m => {
+        if (m) m.style.display = 'none';
+    });
+}
+
+function updateAuthModeUI() {
+    if (authTitle) authTitle.textContent = isLoginMode ? 'Login to your account' : 'Create an account';
+    if (authSubmitBtn) authSubmitBtn.textContent = isLoginMode ? 'Log in' : 'Sign up';
+    if (authFooterText) authFooterText.textContent = isLoginMode ? "Don't have an account?" : 'Already have an account?';
+    if (toggleAuth) toggleAuth.textContent = isLoginMode ? 'Create an account' : 'Log in';
+}
+
+function openAuthModal(mode = 'login') {
+    isLoginMode = mode === 'login';
+    updateAuthModeUI();
+    closeAllModals();
     if (loginModal) loginModal.style.display = 'block';
 }
 
-if (btnLogin) btnLogin.onclick = (e) => { e.preventDefault(); openAuthModal(); };
-if (btnSignup) btnSignup.onclick = (e) => { e.preventDefault(); openAuthModal(); };
+if (btnLogin) btnLogin.onclick = (e) => { e.preventDefault(); openAuthModal('login'); };
+if (btnSignup) btnSignup.onclick = (e) => { e.preventDefault(); openAuthModal('signup'); };
+
+if (toggleAuth) {
+    toggleAuth.onclick = (e) => {
+        e.preventDefault();
+        isLoginMode = !isLoginMode;
+        updateAuthModeUI();
+    };
+}
+
+if (authForm) {
+    authForm.onsubmit = (e) => {
+        e.preventDefault();
+        const emailInput = document.getElementById('authEmail');
+        const passwordInput = document.getElementById('authPassword');
+        const email = (emailInput ? emailInput.value : '').trim();
+        const password = passwordInput ? passwordInput.value : '';
+        if (!email || password.length < 4) {
+            showToast('Please enter a valid email and password (at least 4 characters).', 'error');
+            return;
+        }
+        const namePart = email.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+        closeAllModals();
+        window.simulateLogin(namePart || 'User', email);
+        authForm.reset();
+        showToast(isLoginMode ? `Welcome back, ${namePart}!` : `Account created for ${namePart}!`, 'success');
+    };
+}
 
 closeModalBtns.forEach(btn => {
-    btn.onclick = () => {
-        if (loginModal) loginModal.style.display = 'none';
-        if (googleChooserModal) googleChooserModal.style.display = 'none';
-        if (forgotPasswordModal) forgotPasswordModal.style.display = 'none';
+    btn.setAttribute('role', 'button');
+    btn.setAttribute('tabindex', '0');
+    btn.setAttribute('aria-label', 'Close modal');
+    btn.onclick = () => closeAllModals();
+    btn.onkeydown = (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            closeAllModals();
+        }
     };
+});
+
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+        closeAllModals();
+        if (userDropdown) userDropdown.classList.remove('active');
+    }
+});
+
+// Prevent dropdown parent links and placeholder menu items from jumping to top
+document.querySelectorAll('.nav-menu .dropdown > a').forEach(link => {
+    link.addEventListener('click', (e) => e.preventDefault());
+});
+document.querySelectorAll('.user-dropdown-menu a:not(#btnLogout)').forEach(link => {
+    link.addEventListener('click', (e) => {
+        e.preventDefault();
+        showToast(`${link.textContent.trim()} — coming soon in the full account portal.`, 'info');
+    });
+});
+document.querySelectorAll('.use-another').forEach(el => {
+    el.style.cursor = 'pointer';
+    el.onclick = () => openAuthModal('login');
+});
+document.querySelectorAll('.chooser-footer a').forEach(link => {
+    link.addEventListener('click', (e) => {
+        e.preventDefault();
+        showToast('DocGenius processes files temporarily and does not sell or store your documents.', 'info');
+    });
+});
+document.querySelectorAll('.upload-area .cloud-btn').forEach(btn => {
+    btn.onclick = () => showToast('Cloud import is coming soon — please select a file from your device.', 'info');
 });
 
 if (forgotLink) {
     forgotLink.onclick = (e) => {
         e.preventDefault();
-        if (loginModal) loginModal.style.display = 'none';
+        closeAllModals();
         if (forgotPasswordModal) forgotPasswordModal.style.display = 'block';
     };
 }
@@ -216,8 +338,7 @@ if (forgotLink) {
 if (backToLogin) {
     backToLogin.onclick = (e) => {
         e.preventDefault();
-        if (forgotPasswordModal) forgotPasswordModal.style.display = 'none';
-        if (loginModal) loginModal.style.display = 'block';
+        openAuthModal('login');
     };
 }
 
@@ -225,9 +346,8 @@ if (forgotPasswordForm) {
     forgotPasswordForm.onsubmit = (e) => {
         e.preventDefault();
         const email = document.getElementById('forgotEmail').value;
-        console.log("Forgot password link sent to:", email);
-        alert(`Forgot password link sent to: ${email}`);
-        if (forgotPasswordModal) forgotPasswordModal.style.display = 'none';
+        showToast(`Demo mode: password reset instructions prepared for ${email}.`, 'success');
+        closeAllModals();
         forgotPasswordForm.reset();
     };
 }
@@ -320,18 +440,36 @@ function initToolPage(type) {
     if(btnTextEl) btnTextEl.textContent = data.buttonText;
     document.title = `DocGenius - ${data.title}`;
 
-    // Special handling for HTML to PDF: Show URL input
+    // Special handling for HTML to PDF: Show URL input + real HTML file upload
     if (type === 'html-to-pdf') {
         const urlContainer = document.getElementById('urlInputContainer');
         const uploadBtn = document.getElementById('mainUploadBtn');
         if (urlContainer) urlContainer.style.display = 'block';
         if (uploadBtn) {
-            uploadBtn.style.display = 'block'; // RESTORED: Keep the upload button visible
+            uploadBtn.style.display = 'block';
             const btnText = document.getElementById('buttonText');
             if (btnText) btnText.textContent = 'Select HTML file';
         }
         const dropText = document.querySelector('.drop-text');
-        if (dropText) dropText.style.display = 'block'; // RESTORED: Keep drop text visible
+        if (dropText) dropText.style.display = 'block';
+    }
+
+    // Special handling for Split PDF: Page range sidebar
+    if (type === 'split') {
+        const sidebarContent = document.querySelector('.sidebar-content');
+        if (sidebarContent) {
+            sidebarContent.innerHTML = `
+                <h2 id="sidebarTitle" style="color: #fff; margin-bottom: 16px;">Split PDF</h2>
+                <div class="info-box">
+                    <i class="fas fa-info-circle"></i>
+                    <span>Enter the pages to extract (e.g. <b>1</b>, <b>1-3</b>, or <b>1, 3, 5</b>). Leave blank to extract page 1.</span>
+                </div>
+                <div class="lang-group">
+                    <label for="splitPagesInput">Pages to extract:</label>
+                    <input type="text" id="splitPagesInput" class="lang-select" placeholder="e.g. 1-2 or 1,3" value="1">
+                </div>
+            `;
+        }
     }
 
     // Special handling for Translate PDF: Custom sidebar
@@ -383,7 +521,7 @@ function initToolPage(type) {
     } else {
         const processBtn = document.getElementById('processBtn');
         if(processBtn) {
-            processBtn.onclick = () => data.handler();
+            processBtn.onclick = () => (currentTool === 'html-to-pdf' && uploadedFiles.length > 0) ? convertHtmlFileToPdf() : data.handler();
             const btnText = document.getElementById('processBtnText');
             if(btnText) btnText.textContent = data.processText;
             const sidebarTitle = document.getElementById('sidebarTitle');
@@ -393,12 +531,40 @@ function initToolPage(type) {
 
     const mainUploadBtn = document.getElementById('mainUploadBtn');
     if (mainUploadBtn) {
-        mainUploadBtn.onclick = (e) => {
-            if (currentTool === 'html-to-pdf') {
-                openHtmlUrlModal();
-            } else {
-                document.getElementById('toolFileInput').click();
+        mainUploadBtn.onclick = () => {
+            document.getElementById('toolFileInput').click();
+        };
+    }
+
+    // Wire download success utility buttons (Drive, Copy Link, Dropbox, Reset)
+    const dlOptionBtns = document.querySelectorAll('.download-options-grid .cloud-btn');
+    if (dlOptionBtns.length >= 4) {
+        dlOptionBtns[0].title = 'Save to Google Drive';
+        dlOptionBtns[0].setAttribute('aria-label', 'Save to Google Drive');
+        dlOptionBtns[0].onclick = () => showToast('Download the file locally and upload it to Google Drive.', 'info');
+        dlOptionBtns[1].title = 'Copy page link';
+        dlOptionBtns[1].setAttribute('aria-label', 'Copy page link');
+        dlOptionBtns[1].onclick = async () => {
+            try {
+                await navigator.clipboard.writeText(window.location.href);
+                showToast('Tool link copied to clipboard!', 'success');
+            } catch (e) {
+                showToast('Could not copy link automatically.', 'error');
             }
+        };
+        dlOptionBtns[2].title = 'Save to Dropbox';
+        dlOptionBtns[2].setAttribute('aria-label', 'Save to Dropbox');
+        dlOptionBtns[2].onclick = () => showToast('Download the file locally and upload it to Dropbox.', 'info');
+        dlOptionBtns[3].title = 'Start over with another file';
+        dlOptionBtns[3].setAttribute('aria-label', 'Start over with another file');
+        dlOptionBtns[3].onclick = () => {
+            uploadedFiles = [];
+            processedBlob = null;
+            processedFilename = null;
+            clearPreviewObjectUrls();
+            const statsEl = document.getElementById('compressionStats');
+            if (statsEl) statsEl.remove();
+            showStep('uploadSection');
         };
     }
 
@@ -454,36 +620,18 @@ function initToolPage(type) {
 
 function previewWebsiteUrl() {
     const urlInput = document.getElementById('websiteUrlInput');
-    let url = urlInput.value.trim();
+    let url = (urlInput ? urlInput.value : '').trim();
     if (!url) {
-        alert("Please enter a valid URL");
+        showToast("Please enter a valid website URL.", "error");
         return;
     }
-    
+
     if (!url.startsWith('http://') && !url.startsWith('https://')) {
         url = 'https://' + url;
     }
-    
-    showStep('previewSection');
-    const fileList = document.getElementById('filePreviewList');
-    if(!fileList) return;
-    clearPreviewObjectUrls();
-    fileList.innerHTML = '';
-    
-    const safeUrl = escapeHtml(url);
-    const div = document.createElement('div');
-    div.className = 'file-item';
-    div.style.width = '100%';
-    div.style.height = 'auto';
-    
-    div.innerHTML = `
-        <div class="file-preview-header">
-            <span class="file-name"><i class="fas fa-globe"></i> Full Preview: ${safeUrl}</span>
-            <button type="button" class="file-remove-btn" onclick="showStep('uploadSection')" title="Remove"><i class="fas fa-trash"></i></button>
-        </div>
-        <iframe src="${safeUrl}" class="preview-iframe" style="height: 70vh;"></iframe>
-    `;
-    fileList.appendChild(div);
+
+    showStep('htmlWorkspaceSection');
+    initHtmlWorkspace(url);
 }
 
 function handleFilesAdded(files) {
@@ -685,11 +833,11 @@ function downloadResult() {
     setTimeout(() => window.URL.revokeObjectURL(url), 1000);
 }
 
-async function handleResponse(response, successMessage, downloadBtnHtml) {
+async function handleResponse(response, successMessage, downloadBtnHtml, originalSizeBytes) {
     if (response.ok) {
         const blob = await response.blob();
         if (!blob || blob.size === 0) {
-            alert("Error: The server returned an empty file. Please try another document.");
+            showToast("The server returned an empty file. Please try another document.", "error");
             showStep('previewSection');
             return;
         }
@@ -697,6 +845,21 @@ async function handleResponse(response, successMessage, downloadBtnHtml) {
         const headerFilename = extractFilenameFromHeader(response.headers.get('Content-Disposition'));
         processedFilename = headerFilename || null;
         document.getElementById('downloadTitle').textContent = successMessage;
+
+        const oldStats = document.getElementById('compressionStats');
+        if (oldStats) oldStats.remove();
+        if (originalSizeBytes && originalSizeBytes > 0) {
+            const diffPct = Math.round((1 - blob.size / originalSizeBytes) * 100);
+            const stats = document.createElement('p');
+            stats.id = 'compressionStats';
+            stats.className = 'compression-stats';
+            stats.textContent = diffPct > 0
+                ? `${formatFileSize(originalSizeBytes)} → ${formatFileSize(blob.size)} (saved ${diffPct}%)`
+                : `Original: ${formatFileSize(originalSizeBytes)} • Optimized: ${formatFileSize(blob.size)}`;
+            const dlTitle = document.getElementById('downloadTitle');
+            if (dlTitle && dlTitle.parentNode) dlTitle.insertAdjacentElement('afterend', stats);
+        }
+
         const dlBtn = document.getElementById('downloadBtn');
         if (dlBtn) {
             dlBtn.innerHTML = downloadBtnHtml || '<i class="fas fa-download"></i> Download PDF';
@@ -704,7 +867,7 @@ async function handleResponse(response, successMessage, downloadBtnHtml) {
         showStep('downloadSection');
     } else {
         const errorText = await response.text();
-        alert("Error: " + (errorText || "Processing failed"));
+        showToast(errorText || "Processing failed", "error");
         showStep('previewSection');
     }
 }
@@ -740,16 +903,85 @@ async function openEditWorkspace() {
 
 function initFabricCanvas() {
     if (fabricCanvas) fabricCanvas.dispose();
-    
+
     fabricCanvas = new fabric.Canvas('pdfCanvas', {
         preserveObjectStacking: true
     });
+    fabricCanvas.freeDrawingBrush.color = '#e5322d';
+    fabricCanvas.freeDrawingBrush.width = 3;
 
     fabricCanvas.on('selection:created', updateToolbarStyles);
     fabricCanvas.on('selection:updated', updateToolbarStyles);
     fabricCanvas.on('selection:cleared', () => {
-        document.getElementById('styleControls').style.display = 'none';
+        const sc = document.getElementById('styleControls');
+        if (sc) sc.style.display = 'none';
     });
+    fabricCanvas.on('object:added', refreshLayersList);
+    fabricCanvas.on('object:removed', refreshLayersList);
+    fabricCanvas.on('object:modified', refreshLayersList);
+}
+
+function setActiveEditTool(toolBtnId) {
+    ['toolSelect', 'toolText', 'toolImage', 'toolDraw', 'toolShape'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle('active', id === toolBtnId);
+    });
+}
+
+function refreshLayersList() {
+    const layersList = document.getElementById('layersList');
+    if (!layersList || !fabricCanvas) return;
+    layersList.innerHTML = '';
+
+    const objects = fabricCanvas.getObjects();
+    if (objects.length === 0) {
+        layersList.innerHTML = '<div class="layers-empty">No edits on this page yet. Use the toolbar above to add text, drawings, shapes, or images.</div>';
+        return;
+    }
+
+    for (let i = objects.length - 1; i >= 0; i--) {
+        const obj = objects[i];
+        let icon = 'fa-shapes';
+        let label = 'Shape';
+        if (obj.type === 'i-text' || obj.type === 'text') {
+            icon = 'fa-font';
+            label = (obj.text || 'Text').slice(0, 22);
+        } else if (obj.type === 'image') {
+            icon = 'fa-image';
+            label = 'Image';
+        } else if (obj.type === 'path') {
+            icon = 'fa-pencil-alt';
+            label = 'Drawing';
+        } else if (obj.type === 'rect') {
+            icon = 'fa-square';
+            label = 'Rectangle';
+        } else if (obj.type === 'circle') {
+            icon = 'fa-circle';
+            label = 'Circle';
+        }
+
+        const item = document.createElement('div');
+        item.className = 'layer-item';
+        item.innerHTML = `
+            <div class="layer-icon"><i class="fas ${icon}"></i></div>
+            <div class="layer-text">${escapeHtml(label)}</div>
+            <div class="layer-actions">
+                <i class="fas fa-arrow-up" title="Bring forward" aria-label="Bring forward"></i>
+                <i class="fas fa-arrow-down" title="Send backward" aria-label="Send backward"></i>
+                <i class="fas fa-trash" title="Delete layer" aria-label="Delete layer"></i>
+            </div>
+        `;
+        item.onclick = (e) => {
+            if (e.target.closest('.layer-actions')) return;
+            fabricCanvas.setActiveObject(obj);
+            fabricCanvas.renderAll();
+        };
+        const actions = item.querySelectorAll('.layer-actions i');
+        actions[0].onclick = () => { fabricCanvas.bringForward(obj); fabricCanvas.renderAll(); refreshLayersList(); };
+        actions[1].onclick = () => { fabricCanvas.sendBackwards(obj); fabricCanvas.renderAll(); refreshLayersList(); };
+        actions[2].onclick = () => { fabricCanvas.remove(obj); fabricCanvas.discardActiveObject().renderAll(); };
+        layersList.appendChild(item);
+    }
 }
 
 async function renderThumbnails() {
@@ -781,14 +1013,21 @@ async function renderThumbnails() {
     }
 }
 
+let isFirstPageLoad = true;
+let editShapeToggle = 0;
+let editPageDimensions = {};
+
 async function loadPage(pageNum) {
-    // Save current edits
-    if (fabricCanvas) {
+    // Save current page edits (skip before initial page load)
+    if (fabricCanvas && !isFirstPageLoad) {
         pageEdits[currentPageNum] = fabricCanvas.toJSON();
     }
+    isFirstPageLoad = false;
 
     currentPageNum = pageNum;
-    
+    fabricCanvas.isDrawingMode = false;
+    setActiveEditTool('toolSelect');
+
     // Update thumbnail selection
     document.querySelectorAll('.page-thumb').forEach(t => {
         t.classList.toggle('active', parseInt(t.dataset.page) === pageNum);
@@ -796,68 +1035,141 @@ async function loadPage(pageNum) {
 
     const page = await pdfDoc.getPage(pageNum);
     const viewport = page.getViewport({ scale: 1.5 });
-    
-    // Create temporary canvas for PDF background
+    editPageDimensions[pageNum] = { width: viewport.width, height: viewport.height };
+
+    // Render PDF page onto temporary canvas
     const bgCanvas = document.createElement('canvas');
     bgCanvas.height = viewport.height;
     bgCanvas.width = viewport.width;
-    await page.render({ canvasContext: bgCanvas.getContext('2d'), viewport: viewport }).promise;
+    await page.render({ canvasContext: bgCanvas.getContext('2d'), viewport }).promise;
+    const bgDataUrl = bgCanvas.toDataURL();
 
+    fabricCanvas.clear();
     fabricCanvas.setHeight(viewport.height);
     fabricCanvas.setWidth(viewport.width);
 
-    // Set PDF page as background
-    fabric.Image.fromURL(bgCanvas.toDataURL(), (img) => {
-        fabricCanvas.setBackgroundImage(img, fabricCanvas.renderAll.bind(fabricCanvas));
-    });
+    const applyBg = () => {
+        fabric.Image.fromURL(bgDataUrl, (img) => {
+            fabricCanvas.setBackgroundImage(img, () => {
+                fabricCanvas.renderAll();
+                refreshLayersList();
+            }, {
+                scaleX: viewport.width / img.width,
+                scaleY: viewport.height / img.height
+            });
+        });
+    };
 
-    // Load saved edits for this page
     if (pageEdits[pageNum]) {
         fabricCanvas.loadFromJSON(pageEdits[pageNum], () => {
-            fabricCanvas.renderAll();
+            applyBg();
         });
     } else {
-        fabricCanvas.clear();
-        // Background was cleared by clear(), set it again
-        fabric.Image.fromURL(bgCanvas.toDataURL(), (img) => {
-            fabricCanvas.setBackgroundImage(img, fabricCanvas.renderAll.bind(fabricCanvas));
-        });
+        applyBg();
     }
 }
 
 function setupEditEventListeners() {
+    isFirstPageLoad = false;
+    const toolSelect = document.getElementById('toolSelect');
+    if (toolSelect) {
+        toolSelect.onclick = () => {
+            fabricCanvas.isDrawingMode = false;
+            setActiveEditTool('toolSelect');
+        };
+    }
+
     document.getElementById('toolText').onclick = () => {
-        const text = new fabric.IText('Your text here', {
-            left: 100,
-            top: 100,
-            fontFamily: 'Arial',
-            fontSize: 24,
-            fill: '#000000'
+        fabricCanvas.isDrawingMode = false;
+        setActiveEditTool('toolText');
+        const text = new fabric.IText('Double-click to edit', {
+            left: 80,
+            top: 80,
+            fontFamily: document.getElementById('fontFamily').value || 'Arial',
+            fontSize: parseInt(document.getElementById('fontSize').value) || 24,
+            fill: document.getElementById('textColor').value || '#000000'
         });
         fabricCanvas.add(text);
         fabricCanvas.setActiveObject(text);
+        fabricCanvas.renderAll();
     };
+
+    const toolDraw = document.getElementById('toolDraw');
+    if (toolDraw) {
+        toolDraw.onclick = () => {
+            fabricCanvas.isDrawingMode = true;
+            fabricCanvas.freeDrawingBrush.color = document.getElementById('textColor').value || '#e5322d';
+            fabricCanvas.freeDrawingBrush.width = 3;
+            setActiveEditTool('toolDraw');
+            showToast('Freehand drawing enabled — drag on the PDF to draw.', 'info');
+        };
+    }
+
+    const toolShape = document.getElementById('toolShape');
+    if (toolShape) {
+        toolShape.onclick = () => {
+            fabricCanvas.isDrawingMode = false;
+            setActiveEditTool('toolShape');
+            const color = document.getElementById('textColor').value || '#e5322d';
+            let shape;
+            if (editShapeToggle % 2 === 0) {
+                shape = new fabric.Rect({
+                    left: 100,
+                    top: 100,
+                    width: 140,
+                    height: 80,
+                    fill: 'transparent',
+                    stroke: color,
+                    strokeWidth: 3
+                });
+            } else {
+                shape = new fabric.Circle({
+                    left: 120,
+                    top: 120,
+                    radius: 45,
+                    fill: 'transparent',
+                    stroke: color,
+                    strokeWidth: 3
+                });
+            }
+            editShapeToggle++;
+            fabricCanvas.add(shape);
+            fabricCanvas.setActiveObject(shape);
+            fabricCanvas.renderAll();
+        };
+    }
 
     document.getElementById('toolDelete').onclick = () => {
         const activeObjects = fabricCanvas.getActiveObjects();
+        if (activeObjects.length === 0) {
+            showToast('Select an item on the page to delete.', 'info');
+            return;
+        }
         fabricCanvas.remove(...activeObjects);
         fabricCanvas.discardActiveObject().renderAll();
     };
 
     document.getElementById('toolImage').onclick = () => {
+        fabricCanvas.isDrawingMode = false;
+        setActiveEditTool('toolImage');
         document.getElementById('imageUploadInput').click();
     };
 
     document.getElementById('imageUploadInput').onchange = (e) => {
         const file = e.target.files[0];
+        if (!file) return;
         const reader = new FileReader();
         reader.onload = (f) => {
             fabric.Image.fromURL(f.target.result, (img) => {
-                img.scaleToWidth(200);
+                img.scaleToWidth(Math.min(220, fabricCanvas.getWidth() * 0.4));
+                img.set({ left: 80, top: 80 });
                 fabricCanvas.add(img);
+                fabricCanvas.setActiveObject(img);
+                fabricCanvas.renderAll();
             });
         };
         reader.readAsDataURL(file);
+        e.target.value = '';
     };
 
     document.getElementById('saveEditBtn').onclick = saveAllEdits;
@@ -880,44 +1192,110 @@ function setupEditEventListeners() {
     };
 
     document.getElementById('textColor').oninput = (e) => {
+        fabricCanvas.freeDrawingBrush.color = e.target.value;
         const obj = fabricCanvas.getActiveObject();
         if (obj && obj.set) {
-            obj.set('fill', e.target.value);
+            if (obj.type === 'rect' || obj.type === 'circle' || obj.type === 'path') {
+                obj.set('stroke', e.target.value);
+            } else {
+                obj.set('fill', e.target.value);
+            }
             fabricCanvas.renderAll();
         }
     };
+
+    const btnBold = document.getElementById('btnBold');
+    if (btnBold) {
+        btnBold.onclick = () => {
+            const obj = fabricCanvas.getActiveObject();
+            if (obj && (obj.type === 'i-text' || obj.type === 'text')) {
+                const isBold = obj.fontWeight === 'bold';
+                obj.set('fontWeight', isBold ? 'normal' : 'bold');
+                btnBold.classList.toggle('active', !isBold);
+                fabricCanvas.renderAll();
+            }
+        };
+    }
+
+    const btnItalic = document.getElementById('btnItalic');
+    if (btnItalic) {
+        btnItalic.onclick = () => {
+            const obj = fabricCanvas.getActiveObject();
+            if (obj && (obj.type === 'i-text' || obj.type === 'text')) {
+                const isItalic = obj.fontStyle === 'italic';
+                obj.set('fontStyle', isItalic ? 'normal' : 'italic');
+                btnItalic.classList.toggle('active', !isItalic);
+                fabricCanvas.renderAll();
+            }
+        };
+    }
 }
 
 function updateToolbarStyles() {
     const obj = fabricCanvas.getActiveObject();
-    if (obj && obj.type === 'i-text') {
-        document.getElementById('styleControls').style.display = 'flex';
-        document.getElementById('fontFamily').value = obj.fontFamily;
-        document.getElementById('fontSize').value = obj.fontSize;
-        document.getElementById('textColor').value = obj.fill;
+    const sc = document.getElementById('styleControls');
+    if (obj && (obj.type === 'i-text' || obj.type === 'text')) {
+        sc.style.display = 'flex';
+        document.getElementById('fontFamily').value = obj.fontFamily || 'Arial';
+        document.getElementById('fontSize').value = obj.fontSize || 24;
+        document.getElementById('textColor').value = obj.fill || '#000000';
+        const btnBold = document.getElementById('btnBold');
+        const btnItalic = document.getElementById('btnItalic');
+        if (btnBold) btnBold.classList.toggle('active', obj.fontWeight === 'bold');
+        if (btnItalic) btnItalic.classList.toggle('active', obj.fontStyle === 'italic');
     } else {
-        document.getElementById('styleControls').style.display = 'none';
+        sc.style.display = 'none';
     }
 }
 
+function renderObjectsToOverlayBlob(pageJson, width, height) {
+    return new Promise((resolve) => {
+        const tempEl = document.createElement('canvas');
+        tempEl.width = width;
+        tempEl.height = height;
+        const tempCanvas = new fabric.StaticCanvas(tempEl, {
+            width,
+            height,
+            backgroundColor: 'rgba(0,0,0,0)'
+        });
+        const cleanJson = { objects: pageJson.objects || [], background: null };
+        tempCanvas.loadFromJSON(cleanJson, () => {
+            tempCanvas.backgroundImage = null;
+            tempCanvas.renderAll();
+            tempEl.toBlob((blob) => {
+                tempCanvas.dispose();
+                resolve(blob);
+            }, 'image/png');
+        });
+    });
+}
+
 async function saveAllEdits() {
-    // Save current page first
-    pageEdits[currentPageNum] = fabricCanvas.toJSON();
+    // Save current page edits first
+    if (fabricCanvas) {
+        pageEdits[currentPageNum] = fabricCanvas.toJSON();
+    }
 
     showStep('loadingSection');
     document.getElementById('loadingTitle').textContent = "Applying changes to PDF...";
 
     const formData = new FormData();
     formData.append("file", uploadedFiles[0]);
-    
-    // Simplify pageEdits to just the objects we added (exclude background)
-    const exportEdits = {};
-    for (const pageNum in pageEdits) {
-        const json = pageEdits[pageNum];
-        exportEdits[pageNum] = (json.objects || []).filter(obj => obj.type !== 'image' || !(obj.src && obj.src.startsWith('data:image')));
+
+    const overlayPageNums = [];
+    for (const pageNumStr of Object.keys(pageEdits)) {
+        const json = pageEdits[pageNumStr];
+        if (!json || !json.objects || json.objects.length === 0) continue;
+        const pageNum = parseInt(pageNumStr, 10);
+        const dims = editPageDimensions[pageNum] || { width: fabricCanvas.getWidth(), height: fabricCanvas.getHeight() };
+        const blob = await renderObjectsToOverlayBlob(json, dims.width, dims.height);
+        if (blob && blob.size > 0) {
+            overlayPageNums.push(pageNum);
+            formData.append("overlays", blob, `overlay_page_${pageNum}.png`);
+        }
     }
-    
-    formData.append("edits", JSON.stringify(exportEdits));
+    formData.append("overlayPages", overlayPageNums.join(","));
+    formData.append("edits", JSON.stringify({ pages: overlayPageNums }));
 
     try {
         const response = await fetch(`${API_URL}/save-edit`, {
@@ -926,29 +1304,9 @@ async function saveAllEdits() {
         });
         await handleResponse(response, "Changes have been saved successfully");
     } catch (error) {
-        alert("Network error: " + error.message);
+        showToast("Network error: " + error.message, "error");
         showStep('editWorkspaceSection');
     }
-}
-
-async function simulatedProcess(name) {
-    document.getElementById('loadingTitle').textContent = `Processing ${name}...`;
-    showStep('loadingSection');
-    
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    
-    // A valid minimal blank PDF (Base64)
-    const minPdfBase64 = "JVBERi0xLjEKMSAwIG9iaiA8PC9UeXBlL0NhdGFsb2cvUGFnZXMgMiAwIFI+PiBlbmRvYmogMiAwIG9iaiA8PC9UeXBlL1BhZ2VzL0tpZHNbMyAwIFJdL0NvdW50IDE+PiBlbmRvYmogMyAwIG9iaiA8PC9UeXBlL1BhZ2UvUGFyZW50IDIgMCBSL01lZGlhQm94WzAgMCA1OTUgODQyXS9SZXNvdXJjZXM8PC9Gb250PDwvRjEgNCAwIFI+Pj4+L0NvbnRlbnRzIDUgMCBSPj4gZW5kb2JqIDQgMCBvYmogPDwvVHlwZS9Gb250L1N1YnR5cGUvVHlwZTEvQmFzZUZvbnQvSGVsdmV0aWNhPj4gZW5kb2JqIDUgMCBvYmogPDwvTGVuZ3RoIDQ0Pj4gc3RyZWFtCkJUIi9GMSAxMiBUZiA1MCA4MDAgVGQgKFByb2Nlc3NlZCBieSBEb2NHZW5pdXMpIFRqIEVUCmVuZHN0cmVhbSBlbmRvYmogeHJlZiAwIDYgMDAwMDAwMDAwMCA2NTUzNSBmIDAwMDAwMDAwMTcgMDAwMDAgbiAwMDAwMDAwMDY2IDAwMDAwIG4gMDAwMDAwMDExOSAwMDAwMCBuIDAwMDAwMDAyMjUgMDAwMDAgbiAwMDAwMDAwMjk2IDAwMDAwIG4gdHJhaWxlciA8PC9TaXplIDYvUm9vdCAxIDAgUj4+IHN0YXJ0eHJlZiAzOTAgJSVFT0Y=";
-    const byteCharacters = atob(minPdfBase64);
-    const byteNumbers = new Array(byteCharacters.length);
-    for (let i = 0; i < byteCharacters.length; i++) {
-        byteNumbers[i] = byteCharacters.charCodeAt(i);
-    }
-    const byteArray = new Uint8Array(byteNumbers);
-    processedBlob = new Blob([byteArray], { type: 'application/pdf' });
-
-    document.getElementById('downloadTitle').textContent = `${name} has been processed successfully`;
-    showStep('downloadSection');
 }
 
 async function uploadJpgToPdf() {
@@ -1100,6 +1458,10 @@ async function splitPdf() {
     document.getElementById('loadingTitle').textContent = "Splitting PDF...";
     const formData = new FormData();
     formData.append("file", uploadedFiles[0]);
+    const pagesInput = document.getElementById('splitPagesInput');
+    if (pagesInput && pagesInput.value.trim()) {
+        formData.append("pages", pagesInput.value.trim());
+    }
     
     try {
         const response = await fetch(`${API_URL}/split`, {
@@ -1108,7 +1470,7 @@ async function splitPdf() {
         });
         await handleResponse(response, "PDF has been split successfully");
     } catch (error) {
-        alert("Network error: " + error.message);
+        showToast("Network error: " + error.message, "error");
         showStep('previewSection');
     }
 }
@@ -1116,6 +1478,7 @@ async function splitPdf() {
 async function compressPdf() {
     showStep('loadingSection');
     document.getElementById('loadingTitle').textContent = "Compressing PDF...";
+    const originalSize = uploadedFiles[0] ? uploadedFiles[0].size : 0;
     const formData = new FormData();
     formData.append("file", uploadedFiles[0]);
     
@@ -1124,9 +1487,9 @@ async function compressPdf() {
             method: "POST",
             body: formData
         });
-        await handleResponse(response, "PDF has been compressed successfully");
+        await handleResponse(response, "PDF has been compressed successfully", '<i class="fas fa-download"></i> Download Compressed PDF', originalSize);
     } catch (error) {
-        alert("Network error: " + error.message);
+        showToast("Network error: " + error.message, "error");
         showStep('previewSection');
     }
 }
@@ -1137,34 +1500,49 @@ async function summarizePdf() {
     showStep('loadingSection');
     document.getElementById('loadingTitle').textContent = "Analyzing and Summarizing PDF...";
     
-    const formData = new FormData();
-    formData.append("file", uploadedFiles[0]);
+    const pdfForm = new FormData();
+    pdfForm.append("file", uploadedFiles[0]);
+    const textForm = new FormData();
+    textForm.append("file", uploadedFiles[0]);
     
     try {
-        const response = await fetch(`${API_URL}/summarize`, {
-            method: "POST",
-            body: formData
-        });
+        const [response, textResponse] = await Promise.all([
+            fetch(`${API_URL}/summarize`, { method: "POST", body: pdfForm }),
+            fetch(`${API_URL}/summarize-text`, { method: "POST", body: textForm })
+        ]);
         
         if (response.ok) {
             processedBlob = await response.blob();
-            
-            // Get text version for display
-            const textResponse = await fetch(`${API_URL}/summarize-text`, {
-                method: "POST",
-                body: formData
-            });
-            const summaryText = await textResponse.text();
-            
+            processedFilename = "summary.pdf";
+            const summaryText = textResponse.ok ? await textResponse.text() : "Summary generated successfully.";
             showStep('summaryWorkspaceSection');
             renderSummaryView(uploadedFiles[0], summaryText);
         } else {
             const errorText = await response.text();
-            alert("Error: " + errorText);
+            showToast(errorText || "Summarization failed", "error");
             showStep('previewSection');
         }
     } catch (error) {
-        alert("Network error: " + error.message);
+        showToast("Network error: " + error.message, "error");
+        showStep('previewSection');
+    }
+}
+
+async function convertHtmlFileToPdf() {
+    if (uploadedFiles.length === 0) return;
+    showStep('loadingSection');
+    document.getElementById('loadingTitle').textContent = "Converting HTML file to PDF...";
+    const formData = new FormData();
+    formData.append("file", uploadedFiles[0]);
+
+    try {
+        const response = await fetch(`${API_URL}/html-file-to-pdf`, {
+            method: "POST",
+            body: formData
+        });
+        await handleResponse(response, "HTML file has been converted to PDF");
+    } catch (error) {
+        showToast("Network error: " + error.message, "error");
         showStep('previewSection');
     }
 }
@@ -1237,28 +1615,48 @@ async function renderSummaryView(file, summaryText) {
         };
     });
 
-    // Display Summary
+    // Display Summary with proper semantic list markup
     const pointsContainer = document.getElementById('summaryPoints');
     pointsContainer.innerHTML = '';
-    
-    const fileName = file.name.split('.')[0];
+
+    const fileName = file.name.replace(/\.[^/.]+$/, '');
     document.getElementById('summaryTitleText').textContent = `${fileName} - AI Summary`;
 
-    const lines = summaryText.split('\n');
-    lines.forEach(line => {
-        const trimmedLine = line.trim();
-        if (trimmedLine.startsWith('-') || trimmedLine.startsWith('•')) {
-            const li = document.createElement('li');
-            li.textContent = trimmedLine.substring(1).trim();
-            pointsContainer.appendChild(li);
-        } else if (trimmedLine.length > 30 && !trimmedLine.includes('AI SUMMARY') && !trimmedLine.includes('===')) {
-            const li = document.createElement('li');
-            li.textContent = trimmedLine;
-            pointsContainer.appendChild(li);
+    const lines = summaryText.split('\n').map(l => l.trim()).filter(Boolean);
+    const metaLines = [];
+    const bulletItems = [];
+    lines.forEach(trimmed => {
+        if (/^AI SUMMARY$/i.test(trimmed)) return;
+        if (trimmed.startsWith('-') || trimmed.startsWith('•')) {
+            bulletItems.push(trimmed.substring(1).trim());
+        } else if (trimmed.startsWith('Pages:') || trimmed.startsWith('Key Topics:')) {
+            metaLines.push(trimmed);
+        } else {
+            bulletItems.push(trimmed);
         }
     });
 
-    // Chat Logic
+    if (metaLines.length > 0) {
+        const metaBox = document.createElement('div');
+        metaBox.className = 'summary-meta';
+        metaLines.forEach(m => {
+            const p = document.createElement('p');
+            p.textContent = m;
+            metaBox.appendChild(p);
+        });
+        pointsContainer.appendChild(metaBox);
+    }
+
+    const ul = document.createElement('ul');
+    ul.className = 'summary-bullet-list';
+    bulletItems.forEach(text => {
+        const li = document.createElement('li');
+        li.textContent = text;
+        ul.appendChild(li);
+    });
+    pointsContainer.appendChild(ul);
+
+    // Chat Logic (keyword-matched against extracted summary sentences)
     const chatInput = document.getElementById('chatInput');
     const sendBtn = document.getElementById('sendChatBtn');
     const chatHistory = document.getElementById('chatHistory');
@@ -1267,7 +1665,6 @@ async function renderSummaryView(file, summaryText) {
         const msg = chatInput.value.trim();
         if (!msg) return;
 
-        // User message
         const userDiv = document.createElement('div');
         userDiv.className = 'chat-msg user';
         userDiv.textContent = msg;
@@ -1275,28 +1672,36 @@ async function renderSummaryView(file, summaryText) {
         chatInput.value = '';
         chatHistory.scrollTop = chatHistory.scrollHeight;
 
-        // AI Response (Simulated keyword search in summary)
         setTimeout(() => {
             const aiDiv = document.createElement('div');
             aiDiv.className = 'chat-msg ai';
-            
-            let response = "I've analyzed your document. Based on the content, ";
             const lowerMsg = msg.toLowerCase();
-            
-            if (lowerMsg.includes("summary") || lowerMsg.includes("about")) {
-                response += "the document primarily discusses " + (lines.length > 5 ? lines[5] : "the topics mentioned in the summary tab.");
-            } else if (lowerMsg.includes("how many") || lowerMsg.includes("pages")) {
-                response += `the document contains ${pdfDoc.numPages} pages.`;
-            } else if (lowerMsg.includes("key") || lowerMsg.includes("important")) {
-                response += "some key points include: " + (lines.length > 7 ? lines[7] : "the highlights listed in the summary.");
+            const keywords = lowerMsg.split(/\W+/).filter(w => w.length >= 3);
+
+            let response;
+            if (lowerMsg.includes("how many") || lowerMsg.includes("page")) {
+                const count = pdfDoc ? pdfDoc.numPages : 'unknown';
+                response = `This document has ${count} page${count === 1 ? '' : 's'}.`;
+            } else if (lowerMsg.includes("topic") || lowerMsg.includes("keyword")) {
+                const topicLine = metaLines.find(m => m.startsWith('Key Topics:'));
+                response = topicLine || "Check the Summary tab for the main extracted highlights.";
             } else {
-                response += "I'm not entirely sure about that specific detail, but you can find more information in the full summary or by browsing the PDF on the left.";
+                const matches = bulletItems.filter(item =>
+                    keywords.some(k => item.toLowerCase().includes(k))
+                );
+                if (matches.length > 0) {
+                    response = "Here is what I found in the document: " + matches.slice(0, 2).join(" ");
+                } else if (bulletItems.length > 0) {
+                    response = "Based on the summary: " + bulletItems.slice(0, 2).join(" ");
+                } else {
+                    response = "I couldn't find specific selectable text matching that question. Try browsing the PDF pages on the left.";
+                }
             }
-            
+
             aiDiv.textContent = response;
             chatHistory.appendChild(aiDiv);
             chatHistory.scrollTop = chatHistory.scrollHeight;
-        }, 800);
+        }, 300);
     };
 
     chatInput.onkeypress = (e) => {
@@ -1442,14 +1847,15 @@ async function compressImage() {
     formData.append("file", uploadedFiles[0]);
 
     try {
+        const originalSize = uploadedFiles[0] ? uploadedFiles[0].size : 0;
         const response = await fetch(`${API_URL}/compress-image`, {
             method: "POST",
             body: formData
         });
         
-        await handleResponse(response, "Image has been compressed successfully", '<i class="fas fa-download"></i> Download Compressed Image');
+        await handleResponse(response, "Image has been compressed successfully", '<i class="fas fa-download"></i> Download Compressed Image', originalSize);
     } catch (error) {
-        alert("Network error: " + error.message);
+        showToast("Network error: " + error.message, "error");
         showStep('previewSection');
     }
 }

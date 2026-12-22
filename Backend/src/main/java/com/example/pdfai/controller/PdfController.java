@@ -16,6 +16,13 @@ public class PdfController {
     @Autowired
     private PdfService pdfService;
 
+    @GetMapping("/health")
+    public ResponseEntity<String> health() {
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"status\":\"ok\"}");
+    }
+
     @PostMapping("/jpg-to-pdf")
     public ResponseEntity<byte[]> jpgToPdf(@RequestParam("files") MultipartFile[] files) {
         byte[] pdfBytes = pdfService.convertJpgToPdf(files);
@@ -29,8 +36,10 @@ public class PdfController {
     }
 
     @PostMapping("/split")
-    public ResponseEntity<byte[]> splitPdf(@RequestParam("file") MultipartFile file) {
-        byte[] pdfBytes = pdfService.splitPdf(file);
+    public ResponseEntity<byte[]> splitPdf(
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "pages", required = false) String pages) {
+        byte[] pdfBytes = pdfService.splitPdf(file, pages);
         return createPdfResponse(pdfBytes, "split.pdf");
     }
 
@@ -125,11 +134,19 @@ public class PdfController {
         return createPdfResponse(pdfBytes, "website.pdf");
     }
 
+    @PostMapping("/html-file-to-pdf")
+    public ResponseEntity<byte[]> htmlFileToPdf(@RequestParam("file") MultipartFile file) {
+        byte[] pdfBytes = pdfService.convertHtmlFileToPdf(file);
+        return createPdfResponse(pdfBytes, "converted_html.pdf");
+    }
+
     @PostMapping("/save-edit")
     public ResponseEntity<byte[]> saveEdit(
             @RequestParam("file") MultipartFile file,
-            @RequestParam("edits") String editsJson) {
-        byte[] pdfBytes = pdfService.applyEdits(file, editsJson);
+            @RequestParam(value = "edits", required = false) String editsJson,
+            @RequestParam(value = "overlays", required = false) MultipartFile[] overlays,
+            @RequestParam(value = "overlayPages", required = false) String overlayPages) {
+        byte[] pdfBytes = pdfService.applyEdits(file, editsJson, overlays, overlayPages);
         return createPdfResponse(pdfBytes, "edited.pdf");
     }
 

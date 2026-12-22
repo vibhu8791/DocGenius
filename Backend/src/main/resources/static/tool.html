@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>DocGenius - Tool</title>
-    <link rel="stylesheet" href="style.css?v=1.2">
+    <link rel="stylesheet" href="style.css?v=1.3">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
@@ -131,8 +131,8 @@
                             <span id="buttonText">Select PDF files</span>
                         </button>
                         <div class="cloud-options">
-                            <button class="cloud-btn"><i class="fab fa-google-drive"></i></button>
-                            <button class="cloud-btn"><i class="fab fa-dropbox"></i></button>
+                            <button type="button" class="cloud-btn" aria-label="Import from Google Drive" title="Google Drive (coming soon)"><i class="fab fa-google-drive"></i></button>
+                            <button type="button" class="cloud-btn" aria-label="Import from Dropbox" title="Dropbox (coming soon)"><i class="fab fa-dropbox"></i></button>
                         </div>
                     </div>
                     
@@ -390,7 +390,7 @@
                     <div id="filePreviewList" class="file-grid">
                         <!-- Rendered by JS -->
                     </div>
-                    <button class="add-more-btn" onclick="document.getElementById('toolFileInput').click()">
+                    <button type="button" class="add-more-btn" aria-label="Add more files" title="Add more files" onclick="document.getElementById('toolFileInput').click()">
                         <i class="fas fa-plus"></i>
                     </button>
                 </div>
@@ -449,13 +449,13 @@
                             <i class="fas fa-scissors icon-red"></i>
                             <span>Split PDF</span>
                         </a>
-                        <a href="#" class="continue-card">
-                            <i class="fas fa-shield-alt icon-blue"></i>
-                            <span>Protect PDF</span>
+                        <a href="tool.html?type=pdf-to-word" class="continue-card">
+                            <i class="fas fa-file-word icon-blue"></i>
+                            <span>PDF to Word</span>
                         </a>
-                        <a href="#" class="continue-card">
-                            <i class="fas fa-sort-amount-down icon-orange"></i>
-                            <span>Organize PDF</span>
+                        <a href="tool.html?type=translate" class="continue-card">
+                            <i class="fas fa-language icon-orange"></i>
+                            <span>Translate PDF</span>
                         </a>
                         <a href="tool.html?type=edit" class="continue-card">
                             <i class="fas fa-edit icon-purple"></i>
@@ -611,7 +611,7 @@
         </div>
     </div>
 
-    <script src="script.js?v=1.2"></script>
+    <script src="script.js?v=1.3"></script>
     <script>
         document.addEventListener('DOMContentLoaded', () => {
             const urlParams = new URLSearchParams(window.location.search);

@@ -53,6 +53,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -62,10 +63,15 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -200,15 +206,27 @@ public class PdfService {
     }
 
     public byte[] splitPdf(MultipartFile file) {
+        return splitPdf(file, null);
+    }
+
+    public byte[] splitPdf(MultipartFile file, String pagesSpec) {
         if (file == null || file.isEmpty()) return null;
         try (PDDocument sourceDoc = PDDocument.load(file.getInputStream());
              PDDocument splitDoc = new PDDocument();
              ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
 
-            if (sourceDoc.getNumberOfPages() == 0) {
+            int totalPages = sourceDoc.getNumberOfPages();
+            if (totalPages == 0) {
                 return null;
             }
-            splitDoc.addPage(sourceDoc.getPage(0));
+
+            List<Integer> selectedPages = parsePageSelection(pagesSpec, totalPages);
+            for (int pageNum : selectedPages) {
+                splitDoc.addPage(sourceDoc.getPage(pageNum - 1));
+            }
+            if (splitDoc.getNumberOfPages() == 0) {
+                return null;
+            }
             splitDoc.save(baos);
             return baos.toByteArray();
         } catch (Exception e) {
@@ -217,23 +235,115 @@ public class PdfService {
         }
     }
 
-    public String summarizePdf(MultipartFile file) {
-        try {
-            PDDocument document = PDDocument.load(file.getInputStream());
-            PDFTextStripper stripper = new PDFTextStripper();
-            String text = stripper.getText(document);
-            document.close();
-            
-            if (text.trim().isEmpty()) return "No text found in PDF to summarize.";
-            
-            if (text.length() > 1000) {
-                return "SUMMARY: \n\n" + text.substring(0, 1000) + "...";
+    private List<Integer> parsePageSelection(String spec, int totalPages) {
+        LinkedHashSet<Integer> pages = new LinkedHashSet<>();
+        if (spec != null && !spec.trim().isEmpty()) {
+            for (String token : spec.split(",")) {
+                String part = token.trim();
+                if (part.isEmpty()) continue;
+                try {
+                    if (part.contains("-")) {
+                        String[] bounds = part.split("-", 2);
+                        int start = Math.max(1, Integer.parseInt(bounds[0].trim()));
+                        int end = Math.min(totalPages, Integer.parseInt(bounds[1].trim()));
+                        if (start <= end) {
+                            for (int p = start; p <= end; p++) pages.add(p);
+                        }
+                    } else {
+                        int p = Integer.parseInt(part);
+                        if (p >= 1 && p <= totalPages) pages.add(p);
+                    }
+                } catch (NumberFormatException ignored) {
+                }
             }
-            return "SUMMARY: \n\n" + text;
+        }
+        if (pages.isEmpty()) {
+            pages.add(1);
+        }
+        return new ArrayList<>(pages);
+    }
+
+    public String summarizePdf(MultipartFile file) {
+        if (file == null || file.isEmpty()) return "No file uploaded to summarize.";
+        try (PDDocument document = PDDocument.load(file.getInputStream())) {
+            int pageCount = document.getNumberOfPages();
+            PDFTextStripper stripper = new PDFTextStripper();
+            stripper.setSortByPosition(true);
+            String rawText = stripper.getText(document);
+
+            if (rawText == null || rawText.trim().isEmpty()) {
+                return "No selectable text found in this PDF (" + pageCount + " pages). It may be a scanned image PDF.";
+            }
+
+            String normalized = rawText.replaceAll("\\r?\\n+", " ").replaceAll("\\s+", " ").trim();
+            String[] words = normalized.split("\\s+");
+            int wordCount = words.length;
+
+            Set<String> stopWords = new HashSet<>(Arrays.asList(
+                    "the", "and", "for", "that", "this", "with", "from", "your", "have", "are", "was", "were",
+                    "will", "been", "has", "had", "not", "but", "can", "all", "one", "more", "about", "which",
+                    "their", "into", "than", "then", "also", "some", "such", "when", "where", "what", "who",
+                    "they", "them", "its", "our", "out", "you", "his", "her", "she", "him", "may", "pdf", "page"
+            ));
+
+            Map<String, Integer> freq = new HashMap<>();
+            for (String w : words) {
+                String clean = w.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+                if (clean.length() >= 4 && !stopWords.contains(clean) && !clean.matches("\\d+")) {
+                    freq.put(clean, freq.getOrDefault(clean, 0) + 1);
+                }
+            }
+
+            List<String> topKeywords = freq.entrySet().stream()
+                    .sorted((a, b) -> Integer.compare(b.getValue(), a.getValue()))
+                    .limit(6)
+                    .map(Map.Entry::getKey)
+                    .collect(Collectors.toList());
+
+            String[] sentences = rawText.replaceAll("\\r?\\n+", "\n")
+                    .split("(?<=[.!?])\\s+|\\n+");
+            List<String> candidates = new ArrayList<>();
+            for (String s : sentences) {
+                String clean = s.replaceAll("\\s+", " ").trim();
+                if (clean.length() >= 25 && clean.length() <= 320) {
+                    candidates.add(clean);
+                }
+            }
+
+            List<String> scored = candidates.stream()
+                    .distinct()
+                    .sorted((a, b) -> Integer.compare(scoreSentence(b, freq), scoreSentence(a, freq)))
+                    .limit(6)
+                    .collect(Collectors.toList());
+
+            StringBuilder sb = new StringBuilder();
+            sb.append("AI SUMMARY\n");
+            sb.append("Pages: ").append(pageCount).append(" | Words: ").append(wordCount).append("\n");
+            if (!topKeywords.isEmpty()) {
+                sb.append("Key Topics: ").append(String.join(", ", topKeywords)).append("\n");
+            }
+            sb.append("\n");
+            if (scored.isEmpty()) {
+                String snippet = normalized.length() > 900 ? normalized.substring(0, 900) + "..." : normalized;
+                sb.append("- ").append(snippet);
+            } else {
+                for (String s : scored) {
+                    sb.append("- ").append(s).append("\n");
+                }
+            }
+            return sb.toString().trim();
         } catch (Exception e) {
             e.printStackTrace();
             return "Summary Failed: " + e.getMessage();
         }
+    }
+
+    private int scoreSentence(String sentence, Map<String, Integer> freq) {
+        int score = 0;
+        for (String w : sentence.toLowerCase(Locale.ROOT).split("\\W+")) {
+            score += freq.getOrDefault(w, 0);
+        }
+        return score;
     }
 
     private String findExecutable(String... candidates) {
@@ -800,23 +910,96 @@ public class PdfService {
         return text.replaceAll("[^\\x20-\\x7E]", " ").trim();
     }
 
+    private boolean isSafePublicHttpUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) return false;
+        try {
+            URL parsed = new URL(rawUrl);
+            String protocol = parsed.getProtocol().toLowerCase(Locale.ROOT);
+            if (!"https".equals(protocol) && !"http".equals(protocol)) return false;
+            String host = parsed.getHost();
+            if (host == null || host.isBlank() || "localhost".equalsIgnoreCase(host)) return false;
+            InetAddress addr = InetAddress.getByName(host);
+            return !(addr.isAnyLocalAddress()
+                    || addr.isLoopbackAddress()
+                    || addr.isLinkLocalAddress()
+                    || addr.isSiteLocalAddress()
+                    || addr.isMulticastAddress());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private PDRectangle resolvePageSize(String pageSize, String orientation) {
+        PDRectangle base = PDRectangle.A4;
+        if ("Letter".equalsIgnoreCase(pageSize)) base = PDRectangle.LETTER;
+        else if ("A3".equalsIgnoreCase(pageSize)) base = PDRectangle.A3;
+        if ("landscape".equalsIgnoreCase(orientation)) {
+            return new PDRectangle(base.getHeight(), base.getWidth());
+        }
+        return base;
+    }
+
     public byte[] convertUrlToPdf(String url, String orientation, String screenSize, String pageSize, String pageMargin, boolean oneLongPage, String previewUrl) {
         try (PDDocument doc = new PDDocument();
              ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-            PDPage page = new PDPage("landscape".equalsIgnoreCase(orientation)
-                    ? new PDRectangle(PDRectangle.A4.getHeight(), PDRectangle.A4.getWidth())
-                    : PDRectangle.A4);
-            doc.addPage(page);
-            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
-                cs.beginText();
-                cs.setFont(PDType1Font.HELVETICA_BOLD, 16);
-                cs.newLineAtOffset(40, page.getMediaBox().getHeight() - 60);
-                cs.showText("DocGenius - HTML to PDF");
-                cs.setFont(PDType1Font.HELVETICA, 12);
-                cs.newLineAtOffset(0, -25);
-                cs.showText(sanitizePdfText("URL: " + (url != null ? url : "")));
-                cs.endText();
+            PDRectangle rect = resolvePageSize(pageSize, orientation);
+            float margin = "big".equalsIgnoreCase(pageMargin) ? 40f : ("small".equalsIgnoreCase(pageMargin) ? 16f : 0f);
+
+            BufferedImage screenshot = null;
+            if (previewUrl != null && isSafePublicHttpUrl(previewUrl)) {
+                try {
+                    HttpURLConnection conn = (HttpURLConnection) new URL(previewUrl).openConnection();
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+                    conn.setConnectTimeout(6000);
+                    conn.setReadTimeout(8000);
+                    if (conn.getResponseCode() == 200) {
+                        screenshot = ImageIO.read(conn.getInputStream());
+                    }
+                } catch (Exception e) {
+                    System.err.println("Could not fetch preview screenshot: " + e.getMessage());
+                }
             }
+
+            if (screenshot != null && screenshot.getWidth() > 0 && screenshot.getHeight() > 0) {
+                if (oneLongPage) {
+                    float w = rect.getWidth();
+                    float h = Math.max(rect.getHeight(), (screenshot.getHeight() * (w - 2 * margin) / screenshot.getWidth()) + 2 * margin);
+                    rect = new PDRectangle(w, h);
+                }
+                PDPage page = new PDPage(rect);
+                doc.addPage(page);
+                BufferedImage rgb = toRgbImage(screenshot);
+                PDImageXObject pdImage = JPEGFactory.createFromImage(doc, rgb, 0.9f);
+                float maxW = rect.getWidth() - 2 * margin;
+                float maxH = rect.getHeight() - 2 * margin;
+                float scale = Math.min(maxW / rgb.getWidth(), maxH / rgb.getHeight());
+                float drawW = rgb.getWidth() * scale;
+                float drawH = rgb.getHeight() * scale;
+                float x = (rect.getWidth() - drawW) / 2f;
+                float y = rect.getHeight() - margin - drawH;
+                try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                    cs.drawImage(pdImage, x, y, drawW, drawH);
+                }
+            } else {
+                PDPage page = new PDPage(rect);
+                doc.addPage(page);
+                try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                    cs.beginText();
+                    cs.setFont(PDType1Font.HELVETICA_BOLD, 16);
+                    cs.newLineAtOffset(40, page.getMediaBox().getHeight() - 60);
+                    cs.showText("DocGenius - Website to PDF");
+                    cs.setFont(PDType1Font.HELVETICA, 12);
+                    cs.newLineAtOffset(0, -28);
+                    cs.showText(sanitizePdfText("URL: " + (url != null ? url : "")));
+                    cs.newLineAtOffset(0, -20);
+                    cs.showText(sanitizePdfText("Page Size: " + pageSize + " | Orientation: " + orientation + " | Margin: " + pageMargin));
+                    cs.newLineAtOffset(0, -26);
+                    cs.setFont(PDType1Font.HELVETICA_OBLIQUE, 10);
+                    cs.showText("Note: Direct screenshot preview was unavailable for this URL. Try uploading an HTML file for full local rendering.");
+                    cs.endText();
+                }
+            }
+
             doc.save(baos);
             return baos.toByteArray();
         } catch (Exception e) {
@@ -825,10 +1008,64 @@ public class PdfService {
         }
     }
 
-    public byte[] applyEdits(MultipartFile file, String editsJson) {
+    public byte[] convertHtmlFileToPdf(MultipartFile file) {
+        if (file == null || file.isEmpty()) return null;
+        try {
+            byte[] inputBytes = file.getBytes();
+            byte[] loPdf = convertWithLibreOffice(inputBytes, file.getOriginalFilename() != null ? file.getOriginalFilename() : "input.html", "pdf");
+            if (loPdf != null && loPdf.length > 0) {
+                return loPdf;
+            }
+            // Fallback: strip HTML tags cleanly and render text to PDF
+            String html = new String(inputBytes, StandardCharsets.UTF_8);
+            String stripped = html
+                    .replaceAll("(?is)<(script|style)[^>]*>.*?</\\1>", " ")
+                    .replaceAll("(?i)<(br|p|div|li|tr|h[1-6])[^>]*>", "\n")
+                    .replaceAll("<[^>]+>", " ")
+                    .replace("&nbsp;", " ")
+                    .replace("&amp;", "&")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replaceAll("[ \\t]+", " ")
+                    .trim();
+            return createPdfFromText(stripped.isEmpty() ? "Converted HTML Document" : stripped);
+        } catch (Exception e) {
+            e.printStackTrace();
+            return null;
+        }
+    }
+
+    public byte[] applyEdits(MultipartFile file, String editsJson, MultipartFile[] overlays, String overlayPages) {
         if (file == null || file.isEmpty()) return null;
         try (PDDocument doc = PDDocument.load(file.getInputStream());
              ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+
+            if (overlays != null && overlays.length > 0 && overlayPages != null && !overlayPages.isBlank()) {
+                String[] pageTokens = overlayPages.split(",");
+                int count = Math.min(overlays.length, pageTokens.length);
+                for (int i = 0; i < count; i++) {
+                    MultipartFile overlayFile = overlays[i];
+                    if (overlayFile == null || overlayFile.isEmpty()) continue;
+                    int pageNum;
+                    try {
+                        pageNum = Integer.parseInt(pageTokens[i].trim());
+                    } catch (NumberFormatException ignored) {
+                        continue;
+                    }
+                    if (pageNum < 1 || pageNum > doc.getNumberOfPages()) continue;
+
+                    BufferedImage overlayImg = ImageIO.read(overlayFile.getInputStream());
+                    if (overlayImg == null) continue;
+
+                    PDPage page = doc.getPage(pageNum - 1);
+                    PDRectangle box = page.getMediaBox();
+                    PDImageXObject pdOverlay = LosslessFactory.createFromImage(doc, overlayImg);
+                    try (PDPageContentStream cs = new PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true)) {
+                        cs.drawImage(pdOverlay, box.getLowerLeftX(), box.getLowerLeftY(), box.getWidth(), box.getHeight());
+                    }
+                }
+            }
+
             doc.save(baos);
             return baos.toByteArray();
         } catch (Exception e) {
@@ -840,31 +1077,58 @@ public class PdfService {
     private byte[] createPdfFromText(String text) throws IOException {
         try (PDDocument pdf = new PDDocument();
              ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-            
+
+            float margin = 50f;
+            float lineHeight = 16f;
+            float fontSize = 11.5f;
+            int maxChars = 82;
+
+            List<String> wrappedLines = new ArrayList<>();
+            for (String rawLine : (text == null ? "" : text).split("\\r?\\n")) {
+                String sanitized = rawLine.replaceAll("[^\\x20-\\x7E]", "").trim();
+                if (sanitized.isEmpty()) {
+                    wrappedLines.add("");
+                    continue;
+                }
+                while (sanitized.length() > maxChars) {
+                    int breakAt = sanitized.lastIndexOf(' ', maxChars);
+                    if (breakAt <= 15) breakAt = maxChars;
+                    wrappedLines.add(sanitized.substring(0, breakAt).trim());
+                    sanitized = sanitized.substring(breakAt).trim();
+                }
+                if (!sanitized.isEmpty()) wrappedLines.add(sanitized);
+            }
+            if (wrappedLines.isEmpty()) {
+                wrappedLines.add("Document contains no extractable text.");
+            }
+
             PDPage page = new PDPage(PDRectangle.A4);
             pdf.addPage(page);
-            
-            try (PDPageContentStream contentStream = new PDPageContentStream(pdf, page)) {
-                contentStream.beginText();
-                contentStream.setFont(PDType1Font.HELVETICA, 12);
-                contentStream.newLineAtOffset(50, 750);
-                
-                String[] lines = text.split("\\r?\\n");
-                int lineCount = 0;
-                for (String line : lines) {
-                    if (lineCount > 45) break;
-                    String sanitized = line.replaceAll("[^\\x20-\\x7E]", "").trim();
-                    if (sanitized.isEmpty()) continue;
-                    if (sanitized.length() > 85) sanitized = sanitized.substring(0, 85);
-                    try {
-                        contentStream.showText(sanitized);
-                        contentStream.newLineAtOffset(0, -15);
-                        lineCount++;
-                    } catch (Exception e) {}
+            PDPageContentStream cs = new PDPageContentStream(pdf, page);
+            try {
+                float y = page.getMediaBox().getHeight() - margin;
+                cs.setFont(PDType1Font.HELVETICA, fontSize);
+                for (String line : wrappedLines) {
+                    if (y < margin) {
+                        cs.close();
+                        page = new PDPage(PDRectangle.A4);
+                        pdf.addPage(page);
+                        cs = new PDPageContentStream(pdf, page);
+                        cs.setFont(PDType1Font.HELVETICA, fontSize);
+                        y = page.getMediaBox().getHeight() - margin;
+                    }
+                    if (!line.isEmpty()) {
+                        cs.beginText();
+                        cs.newLineAtOffset(margin, y);
+                        cs.showText(line);
+                        cs.endText();
+                    }
+                    y -= lineHeight;
                 }
-                contentStream.endText();
+            } finally {
+                cs.close();
             }
-            
+
             pdf.save(baos);
             return baos.toByteArray();
         }
