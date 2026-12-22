@@ -77,11 +77,47 @@ const languages = [
 
 let currentTool = null;
 let uploadedFiles = [];
+let previewObjectUrls = [];
 let processedBlob = null;
+let processedFilename = null;
 let fabricCanvas = null;
 let pdfDoc = null;
 let currentPageNum = 1;
 let pageEdits = {}; // Store edits per page {pageNum: objectsJSON}
+
+const PDFJS_WORKER_SRC = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+if (typeof pdfjsLib !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_SRC;
+}
+
+function escapeHtml(str) {
+    return String(str || '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    }[ch]));
+}
+
+function formatFileSize(bytes) {
+    if (!bytes && bytes !== 0) return '';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function clearPreviewObjectUrls() {
+    previewObjectUrls.forEach(url => {
+        try { URL.revokeObjectURL(url); } catch (e) {}
+    });
+    previewObjectUrls = [];
+}
+
+function removeUploadedFile(index) {
+    uploadedFiles.splice(index, 1);
+    renderFileList();
+}
 
 // Force Image Compressor card if missing (Another Method)
 document.addEventListener('DOMContentLoaded', () => {
@@ -368,7 +404,46 @@ function initToolPage(type) {
 
     const fileInput = document.getElementById('toolFileInput');
     if(fileInput) {
+        const acceptMap = {
+            'merge': '.pdf,application/pdf',
+            'split': '.pdf,application/pdf',
+            'compress': '.pdf,application/pdf',
+            'summarize': '.pdf,application/pdf',
+            'translate': '.pdf,application/pdf',
+            'edit': '.pdf,application/pdf',
+            'pdf-to-word': '.pdf,application/pdf',
+            'pdf-to-ppt': '.pdf,application/pdf',
+            'pdf-to-excel': '.pdf,application/pdf',
+            'pdf-to-jpg': '.pdf,application/pdf',
+            'word-to-pdf': '.doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'excel-to-pdf': '.xls,.xlsx,.csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'jpg-to-pdf': 'image/*',
+            'compress-image': 'image/*',
+            'html-to-pdf': '.html,.htm,text/html'
+        };
+        if (acceptMap[type]) {
+            fileInput.setAttribute('accept', acceptMap[type]);
+        }
+        fileInput.multiple = (type === 'merge' || type === 'jpg-to-pdf');
         fileInput.onchange = (e) => handleFileSelection(e);
+    }
+
+    const uploadArea = document.querySelector('.upload-area');
+    if (uploadArea) {
+        uploadArea.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            uploadArea.classList.add('drag-over');
+        });
+        uploadArea.addEventListener('dragleave', () => {
+            uploadArea.classList.remove('drag-over');
+        });
+        uploadArea.addEventListener('drop', (e) => {
+            e.preventDefault();
+            uploadArea.classList.remove('drag-over');
+            if (e.dataTransfer && e.dataTransfer.files.length > 0) {
+                handleFilesAdded(Array.from(e.dataTransfer.files));
+            }
+        });
     }
 
     const downloadBtn = document.getElementById('downloadBtn');
@@ -390,60 +465,171 @@ function previewWebsiteUrl() {
     }
     
     showStep('previewSection');
-    const fileList = document.getElementById('fileList');
+    const fileList = document.getElementById('filePreviewList');
     if(!fileList) return;
+    clearPreviewObjectUrls();
     fileList.innerHTML = '';
     
+    const safeUrl = escapeHtml(url);
     const div = document.createElement('div');
     div.className = 'file-item';
     div.style.width = '100%';
-    div.style.height = 'auto'; // Flexible height
+    div.style.height = 'auto';
     
     div.innerHTML = `
-        <div class="file-preview-header" style="margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;">
-            <span class="file-name" style="font-weight: 600;">Full Preview: ${url}</span>
-            <button onclick="showStep('uploadSection')" style="border: none; background: none; color: #e5322d; cursor: pointer;"><i class="fas fa-trash"></i></button>
+        <div class="file-preview-header">
+            <span class="file-name"><i class="fas fa-globe"></i> Full Preview: ${safeUrl}</span>
+            <button type="button" class="file-remove-btn" onclick="showStep('uploadSection')" title="Remove"><i class="fas fa-trash"></i></button>
         </div>
-        <iframe src="${url}" style="width: 100%; height: 1200px; border: 1px solid #ddd; border-radius: 12px; background: white;"></iframe>
+        <iframe src="${safeUrl}" class="preview-iframe" style="height: 70vh;"></iframe>
     `;
     fileList.appendChild(div);
 }
 
-function handleFileSelection(event) {
-    const files = Array.from(event.target.files);
-    if (files.length === 0) return;
-    
-    uploadedFiles = [...uploadedFiles, ...files];
+function handleFilesAdded(files) {
+    if (!files || files.length === 0) return;
+    if (currentTool === 'merge' || currentTool === 'jpg-to-pdf') {
+        uploadedFiles = [...uploadedFiles, ...files];
+    } else {
+        uploadedFiles = [files[0]];
+    }
     showStep('previewSection');
     renderFileList();
 }
 
+function handleFileSelection(event) {
+    const files = Array.from(event.target.files || []);
+    if (files.length === 0) return;
+    handleFilesAdded(files);
+    event.target.value = '';
+}
+
+function renderPdfPreview(file, container, fileUrl) {
+    if (typeof pdfjsLib === 'undefined') {
+        container.innerHTML = `<iframe src="${fileUrl}" class="preview-iframe"></iframe>`;
+        return;
+    }
+    pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_SRC;
+    const loadingEl = document.createElement('div');
+    loadingEl.className = 'preview-loading';
+    loadingEl.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Loading PDF preview...';
+    container.appendChild(loadingEl);
+
+    file.arrayBuffer().then(arrayBuffer => {
+        return pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+    }).then(doc => {
+        return doc.getPage(1).then(page => ({ doc, page }));
+    }).then(({ doc, page }) => {
+        const desiredWidth = Math.min(container.clientWidth || 700, 760);
+        const baseViewport = page.getViewport({ scale: 1 });
+        const scale = Math.max(0.5, Math.min(desiredWidth / baseViewport.width, 1.8));
+        const viewport = page.getViewport({ scale });
+
+        const canvas = document.createElement('canvas');
+        canvas.className = 'preview-pdf-canvas';
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+
+        const badge = document.createElement('div');
+        badge.className = 'preview-page-badge';
+        badge.textContent = doc.numPages === 1 ? '1 page' : `${doc.numPages} pages (showing page 1)`;
+
+        container.innerHTML = '';
+        container.appendChild(canvas);
+        container.appendChild(badge);
+
+        return page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+    }).catch(err => {
+        console.warn('PDF.js preview failed, falling back to iframe:', err);
+        container.innerHTML = `<iframe src="${fileUrl}" class="preview-iframe"></iframe>`;
+    });
+}
+
 function renderFileList() {
-    const fileList = document.getElementById('fileList');
+    const fileList = document.getElementById('filePreviewList');
     if(!fileList) return;
+    clearPreviewObjectUrls();
     fileList.innerHTML = '';
-    
+
+    if (uploadedFiles.length === 0) {
+        showStep('uploadSection');
+        return;
+    }
+
     uploadedFiles.forEach((file, index) => {
         const div = document.createElement('div');
         div.className = 'file-item';
-        div.style.width = '100%';
-        div.style.height = 'auto'; // Flexible height
-        div.style.maxWidth = 'none';
-        
+
         const fileUrl = URL.createObjectURL(file);
-        div.innerHTML = `
-            <div class="file-preview-header" style="margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;">
-                <span class="file-name" style="font-weight: 600;">${file.name}</span>
-                <button onclick="URL.revokeObjectURL('${fileUrl}'); uploadedFiles.splice(${index}, 1); renderFileList();" style="border: none; background: none; color: #e5322d; cursor: pointer;"><i class="fas fa-trash"></i></button>
-            </div>
-            <iframe src="${fileUrl}" style="width: 100%; height: 800px; border: 1px solid #ddd; border-radius: 8px; background: white;"></iframe>
+        previewObjectUrls.push(fileUrl);
+
+        const lowerName = (file.name || '').toLowerCase();
+        const type = (file.type || '').toLowerCase();
+        const safeName = escapeHtml(file.name);
+        const sizeLabel = formatFileSize(file.size);
+
+        const isImage = type.startsWith('image/') || /\.(jpg|jpeg|png|gif|webp|bmp)$/.test(lowerName);
+        const isPdf = type === 'application/pdf' || lowerName.endsWith('.pdf');
+        const isHtml = type === 'text/html' || /\.(html|htm)$/.test(lowerName);
+        const isWord = /\.(doc|docx)$/.test(lowerName) || type.includes('wordprocessingml') || type === 'application/msword';
+        const isExcel = /\.(xls|xlsx|csv)$/.test(lowerName) || type.includes('spreadsheetml') || type === 'application/vnd.ms-excel';
+        const isPpt = /\.(ppt|pptx)$/.test(lowerName) || type.includes('presentationml');
+
+        let headerIcon = 'fa-file';
+        if (isPdf) headerIcon = 'fa-file-pdf';
+        else if (isImage) headerIcon = 'fa-file-image';
+        else if (isWord) headerIcon = 'fa-file-word';
+        else if (isExcel) headerIcon = 'fa-file-excel';
+        else if (isPpt) headerIcon = 'fa-file-powerpoint';
+        else if (isHtml) headerIcon = 'fa-file-code';
+
+        const header = document.createElement('div');
+        header.className = 'file-preview-header';
+        header.innerHTML = `
+            <span class="file-name" title="${safeName}"><i class="fas ${headerIcon}"></i> ${safeName} <small class="file-size">(${sizeLabel})</small></span>
+            <button type="button" class="file-remove-btn" title="Remove file"><i class="fas fa-trash"></i></button>
         `;
+        header.querySelector('.file-remove-btn').onclick = () => removeUploadedFile(index);
+        div.appendChild(header);
+
+        const body = document.createElement('div');
+        body.className = 'file-preview-body';
+
+        if (isImage) {
+            const img = document.createElement('img');
+            img.src = fileUrl;
+            img.alt = file.name;
+            img.className = 'preview-image';
+            body.appendChild(img);
+        } else if (isPdf) {
+            renderPdfPreview(file, body, fileUrl);
+        } else if (isHtml) {
+            const iframe = document.createElement('iframe');
+            iframe.src = fileUrl;
+            iframe.setAttribute('sandbox', '');
+            iframe.className = 'preview-iframe';
+            body.appendChild(iframe);
+        } else {
+            let iconClass = 'fa-file-alt';
+            let iconColor = '#60a5fa';
+            let typeLabel = 'Document';
+            if (isWord) { iconClass = 'fa-file-word'; iconColor = '#2563eb'; typeLabel = 'Word Document'; }
+            else if (isExcel) { iconClass = 'fa-file-excel'; iconColor = '#16a34a'; typeLabel = 'Excel Spreadsheet'; }
+            else if (isPpt) { iconClass = 'fa-file-powerpoint'; iconColor = '#ea580c'; typeLabel = 'PowerPoint Presentation'; }
+
+            body.innerHTML = `
+                <div class="doc-placeholder-preview">
+                    <i class="fas ${iconClass}" style="color: ${iconColor};"></i>
+                    <div class="doc-placeholder-name">${safeName}</div>
+                    <div class="doc-placeholder-meta">${typeLabel} &bull; ${sizeLabel}</div>
+                    <span class="doc-ready-badge"><i class="fas fa-check-circle"></i> Ready to process</span>
+                </div>
+            `;
+        }
+
+        div.appendChild(body);
         fileList.appendChild(div);
     });
-    
-    if (uploadedFiles.length === 0) {
-        showStep('uploadSection');
-    }
 }
 
 function showStep(stepId) {
@@ -454,8 +640,14 @@ function showStep(stepId) {
     if(nextStep) nextStep.classList.add('active');
 }
 
+function extractFilenameFromHeader(disposition) {
+    if (!disposition) return null;
+    const match = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";\r\n]+)"?/i);
+    return match ? decodeURIComponent(match[1].trim()) : null;
+}
+
 function downloadResult() {
-    if (!processedBlob) {
+    if (!processedBlob || processedBlob.size === 0) {
         alert("No processed file available for download.");
         return;
     }
@@ -463,24 +655,52 @@ function downloadResult() {
     const a = document.createElement('a');
     a.href = url;
     
-    let extension = 'pdf';
-    if (processedBlob.type === 'text/plain') extension = 'txt';
-    else if (processedBlob.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') extension = 'docx';
-    else if (processedBlob.type === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') extension = 'pptx';
-    else if (processedBlob.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') extension = 'xlsx';
-    else if (processedBlob.type === 'application/zip') extension = 'zip';
+    const mimeType = (processedBlob.type || '').split(';')[0].trim().toLowerCase();
+    const mimeToExt = {
+        'application/pdf': 'pdf',
+        'image/jpeg': 'jpg',
+        'image/jpg': 'jpg',
+        'image/png': 'png',
+        'image/webp': 'webp',
+        'image/gif': 'gif',
+        'text/plain': 'txt',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+        'application/zip': 'zip'
+    };
+    const toolToExt = {
+        'compress-image': 'jpg',
+        'pdf-to-word': 'docx',
+        'pdf-to-ppt': 'pptx',
+        'pdf-to-excel': 'xlsx',
+        'pdf-to-jpg': 'zip'
+    };
+    const extension = mimeToExt[mimeType] || toolToExt[currentTool] || 'pdf';
     
-    a.download = `DocGenius_${currentTool}_${Date.now()}.${extension}`;
+    a.download = processedFilename || `DocGenius_${currentTool}_${Date.now()}.${extension}`;
     document.body.appendChild(a);
     a.click();
-    window.URL.revokeObjectURL(url);
     document.body.removeChild(a);
+    setTimeout(() => window.URL.revokeObjectURL(url), 1000);
 }
 
-async function handleResponse(response, successMessage) {
+async function handleResponse(response, successMessage, downloadBtnHtml) {
     if (response.ok) {
-        processedBlob = await response.blob();
+        const blob = await response.blob();
+        if (!blob || blob.size === 0) {
+            alert("Error: The server returned an empty file. Please try another document.");
+            showStep('previewSection');
+            return;
+        }
+        processedBlob = blob;
+        const headerFilename = extractFilenameFromHeader(response.headers.get('Content-Disposition'));
+        processedFilename = headerFilename || null;
         document.getElementById('downloadTitle').textContent = successMessage;
+        const dlBtn = document.getElementById('downloadBtn');
+        if (dlBtn) {
+            dlBtn.innerHTML = downloadBtnHtml || '<i class="fas fa-download"></i> Download PDF';
+        }
         showStep('downloadSection');
     } else {
         const errorText = await response.text();
@@ -694,7 +914,7 @@ async function saveAllEdits() {
     const exportEdits = {};
     for (const pageNum in pageEdits) {
         const json = pageEdits[pageNum];
-        exportEdits[pageNum] = json.objects.filter(obj => obj.type !== 'image' || !obj.src.startsWith('data:image'));
+        exportEdits[pageNum] = (json.objects || []).filter(obj => obj.type !== 'image' || !(obj.src && obj.src.startsWith('data:image')));
     }
     
     formData.append("edits", JSON.stringify(exportEdits));
@@ -760,26 +980,11 @@ async function pdfToWord() {
             method: "POST",
             body: formData
         });
-        
-        if (response.ok) {
-            processedBlob = await response.blob();
-            document.getElementById('downloadTitle').textContent = "PDF has been converted to Word";
-            showStep('downloadSection');
-            const dlBtn = document.getElementById('downloadBtn');
-            if(dlBtn) dlBtn.innerHTML = '<i class="fas fa-download"></i> Download Word File (DOCX)';
-        } else {
-            const errorText = await response.text();
-            alert("Error: " + (errorText || "Conversion failed"));
-            showStep('previewSection');
-        }
+        await handleResponse(response, "PDF has been converted to Word", '<i class="fas fa-download"></i> Download Word File (DOCX)');
     } catch (error) {
         alert("Network error: " + error.message);
         showStep('previewSection');
     }
-}
-
-async function pdfToWord() {
-    // ... (existing implementation)
 }
 
 async function pdfToPpt() {
@@ -793,26 +998,11 @@ async function pdfToPpt() {
             method: "POST",
             body: formData
         });
-        
-        if (response.ok) {
-            processedBlob = await response.blob();
-            document.getElementById('downloadTitle').textContent = "PDF has been converted to PowerPoint";
-            showStep('downloadSection');
-            const dlBtn = document.getElementById('downloadBtn');
-            if(dlBtn) dlBtn.innerHTML = '<i class="fas fa-download"></i> Download PowerPoint File (PPTX)';
-        } else {
-            const errorText = await response.text();
-            alert("Error: " + (errorText || "Conversion failed"));
-            showStep('previewSection');
-        }
+        await handleResponse(response, "PDF has been converted to PowerPoint", '<i class="fas fa-download"></i> Download PowerPoint File (PPTX)');
     } catch (error) {
         alert("Network error: " + error.message);
         showStep('previewSection');
     }
-}
-
-async function pdfToPpt() {
-    // ... (existing implementation)
 }
 
 async function pdfToExcel() {
@@ -826,18 +1016,7 @@ async function pdfToExcel() {
             method: "POST",
             body: formData
         });
-        
-        if (response.ok) {
-            processedBlob = await response.blob();
-            document.getElementById('downloadTitle').textContent = "PDF has been converted to Excel";
-            showStep('downloadSection');
-            const dlBtn = document.getElementById('downloadBtn');
-            if(dlBtn) dlBtn.innerHTML = '<i class="fas fa-download"></i> Download Excel File (XLSX)';
-        } else {
-            const errorText = await response.text();
-            alert("Error: " + (errorText || "Conversion failed"));
-            showStep('previewSection');
-        }
+        await handleResponse(response, "PDF has been converted to Excel", '<i class="fas fa-download"></i> Download Excel File (XLSX)');
     } catch (error) {
         alert("Network error: " + error.message);
         showStep('previewSection');
@@ -855,18 +1034,7 @@ async function pdfToJpg() {
             method: "POST",
             body: formData
         });
-        
-        if (response.ok) {
-            processedBlob = await response.blob();
-            document.getElementById('downloadTitle').textContent = "PDF has been converted to JPG images";
-            showStep('downloadSection');
-            const dlBtn = document.getElementById('downloadBtn');
-            if(dlBtn) dlBtn.innerHTML = '<i class="fas fa-download"></i> Download ZIP of JPGs';
-        } else {
-            const errorText = await response.text();
-            alert("Error: " + (errorText || "Conversion failed"));
-            showStep('previewSection');
-        }
+        await handleResponse(response, "PDF has been converted to JPG images", '<i class="fas fa-download"></i> Download ZIP of JPGs');
     } catch (error) {
         alert("Network error: " + error.message);
         showStep('previewSection');
@@ -1279,18 +1447,7 @@ async function compressImage() {
             body: formData
         });
         
-        if (response.ok) {
-            const blob = await response.blob();
-            processedBlob = blob;
-            document.getElementById('downloadTitle').textContent = "Image has been compressed successfully";
-            showStep('downloadSection');
-            const dlBtn = document.getElementById('downloadBtn');
-            if(dlBtn) dlBtn.innerHTML = '<i class="fas fa-download"></i> Download Compressed Image';
-        } else {
-            const errorText = await response.text();
-            alert("Error: " + errorText);
-            showStep('previewSection');
-        }
+        await handleResponse(response, "Image has been compressed successfully", '<i class="fas fa-download"></i> Download Compressed Image');
     } catch (error) {
         alert("Network error: " + error.message);
         showStep('previewSection');

@@ -10,7 +10,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 @RestController
 @RequestMapping("/api/pdf")
-@CrossOrigin
+@CrossOrigin(exposedHeaders = HttpHeaders.CONTENT_DISPOSITION)
 public class PdfController {
 
     @Autowired
@@ -41,18 +41,15 @@ public class PdfController {
     }
 
     @PostMapping("/compress-image")
-    public ResponseEntity<byte[]> compressImage(@RequestParam("file") MultipartFile file) {
+    public ResponseEntity<?> compressImage(@RequestParam("file") MultipartFile file) {
         byte[] imageBytes = pdfService.compressImage(file);
-        if (imageBytes == null) {
-            return ResponseEntity.internalServerError().build();
+        String original = file.getOriginalFilename();
+        String baseName = "compressed";
+        if (original != null && !original.isBlank()) {
+            int dot = original.lastIndexOf('.');
+            baseName = (dot > 0 ? original.substring(0, dot) : original).replaceAll("[^a-zA-Z0-9._-]", "_");
         }
-        String filename = file.getOriginalFilename();
-        if (filename == null) filename = "compressed.jpg";
-        
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=compressed_" + filename)
-                .contentType(MediaType.IMAGE_JPEG)
-                .body(imageBytes);
+        return createFileResponse(imageBytes, "compressed_" + baseName + ".jpg", MediaType.IMAGE_JPEG);
     }
 
     @PostMapping("/summarize")
@@ -74,51 +71,30 @@ public class PdfController {
     }
 
     @PostMapping("/pdf-to-word")
-    public ResponseEntity<byte[]> pdfToWord(@RequestParam("file") MultipartFile file) {
+    public ResponseEntity<?> pdfToWord(@RequestParam("file") MultipartFile file) {
         byte[] wordBytes = pdfService.convertPdfToWord(file);
-        if (wordBytes == null) {
-            return ResponseEntity.internalServerError().build();
-        }
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=converted.docx")
-                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
-                .body(wordBytes);
+        return createFileResponse(wordBytes, "converted.docx",
+                MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.wordprocessingml.document"));
     }
 
     @PostMapping("/pdf-to-jpg")
-    public ResponseEntity<byte[]> pdfToJpg(@RequestParam("file") MultipartFile file) {
+    public ResponseEntity<?> pdfToJpg(@RequestParam("file") MultipartFile file) {
         byte[] zipBytes = pdfService.convertPdfToJpg(file);
-        if (zipBytes == null) {
-            return ResponseEntity.internalServerError().build();
-        }
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=images.zip")
-                .contentType(MediaType.parseMediaType("application/zip"))
-                .body(zipBytes);
+        return createFileResponse(zipBytes, "images.zip", MediaType.parseMediaType("application/zip"));
     }
 
     @PostMapping("/pdf-to-ppt")
-    public ResponseEntity<byte[]> pdfToPpt(@RequestParam("file") MultipartFile file) {
+    public ResponseEntity<?> pdfToPpt(@RequestParam("file") MultipartFile file) {
         byte[] pptBytes = pdfService.convertPdfToPpt(file);
-        if (pptBytes == null) {
-            return ResponseEntity.internalServerError().build();
-        }
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=converted.pptx")
-                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.presentationml.presentation"))
-                .body(pptBytes);
+        return createFileResponse(pptBytes, "converted.pptx",
+                MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.presentationml.presentation"));
     }
 
     @PostMapping("/pdf-to-excel")
-    public ResponseEntity<byte[]> pdfToExcel(@RequestParam("file") MultipartFile file) {
+    public ResponseEntity<?> pdfToExcel(@RequestParam("file") MultipartFile file) {
         byte[] excelBytes = pdfService.convertPdfToExcel(file);
-        if (excelBytes == null) {
-            return ResponseEntity.internalServerError().build();
-        }
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=converted.xlsx")
-                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-                .body(excelBytes);
+        return createFileResponse(excelBytes, "converted.xlsx",
+                MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));
     }
 
     @PostMapping("/excel-to-pdf")
@@ -158,12 +134,28 @@ public class PdfController {
     }
 
     private ResponseEntity<byte[]> createPdfResponse(byte[] bytes, String filename) {
-        if (bytes == null) {
-            return ResponseEntity.internalServerError().build();
+        if (bytes == null || bytes.length == 0) {
+            return ResponseEntity.internalServerError()
+                    .contentType(MediaType.TEXT_PLAIN)
+                    .body("Failed to process document. Please check that the uploaded file is valid.".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=" + filename)
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
                 .contentType(MediaType.APPLICATION_PDF)
+                .contentLength(bytes.length)
+                .body(bytes);
+    }
+
+    private ResponseEntity<?> createFileResponse(byte[] bytes, String filename, MediaType mediaType) {
+        if (bytes == null || bytes.length == 0) {
+            return ResponseEntity.internalServerError()
+                    .contentType(MediaType.TEXT_PLAIN)
+                    .body("Failed to process file. Please check that the uploaded file is valid.");
+        }
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .contentType(mediaType)
+                .contentLength(bytes.length)
                 .body(bytes);
     }
 }

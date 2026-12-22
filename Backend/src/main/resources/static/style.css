@@ -1822,13 +1822,14 @@ html {
     flex: 1;
     background: rgba(255, 255, 255, 0.05);
     backdrop-filter: blur(10px);
-    padding: 40px;
+    padding: 32px;
     overflow-y: auto;
     position: relative;
     border-radius: 0;
     display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: center;
+    justify-content: flex-start;
 }
 
 .preview-sidebar {
@@ -1935,8 +1936,194 @@ html {
 .file-grid {
     display: flex;
     flex-direction: column;
-    gap: 30px;
+    align-items: center;
+    gap: 24px;
     width: 100%;
+    max-width: 900px;
+}
+
+.file-item {
+    width: 100%;
+    background: rgba(15, 23, 42, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 14px;
+    padding: 16px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+
+.file-preview-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.file-preview-header .file-name {
+    color: #f8fafc;
+    font-weight: 600;
+    font-size: 14px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.file-preview-header .file-name i {
+    color: #60a5fa;
+    margin-right: 6px;
+}
+
+.file-preview-header .file-size {
+    color: #94a3b8;
+    font-weight: 400;
+}
+
+.file-remove-btn {
+    border: none;
+    background: rgba(229, 50, 45, 0.15);
+    color: #f87171;
+    cursor: pointer;
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition: background 0.2s ease, color 0.2s ease;
+}
+
+.file-remove-btn:hover {
+    background: var(--primary-red);
+    color: #fff;
+}
+
+.file-preview-body {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 220px;
+}
+
+.preview-image {
+    max-width: 100%;
+    max-height: 68vh;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    border-radius: 8px;
+    background: #fff;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+}
+
+.preview-pdf-canvas {
+    max-width: 100%;
+    height: auto !important;
+    border-radius: 8px;
+    background: #fff;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+}
+
+.preview-page-badge {
+    margin-top: 10px;
+    font-size: 12px;
+    color: #cbd5e1;
+    background: rgba(255, 255, 255, 0.08);
+    padding: 4px 12px;
+    border-radius: 999px;
+}
+
+.preview-iframe {
+    width: 100%;
+    height: 70vh;
+    min-height: 400px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    background: #fff;
+}
+
+.preview-loading {
+    color: #cbd5e1;
+    font-size: 14px;
+    padding: 40px 20px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.doc-placeholder-preview {
+    width: 100%;
+    padding: 48px 24px;
+    text-align: center;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px dashed rgba(255, 255, 255, 0.2);
+    border-radius: 10px;
+}
+
+.doc-placeholder-preview i {
+    font-size: 64px;
+    margin-bottom: 14px;
+}
+
+.doc-placeholder-name {
+    color: #f8fafc;
+    font-size: 16px;
+    font-weight: 700;
+    word-break: break-word;
+    margin-bottom: 6px;
+}
+
+.doc-placeholder-meta {
+    color: #94a3b8;
+    font-size: 13px;
+    margin-bottom: 14px;
+}
+
+.doc-ready-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(34, 197, 94, 0.16);
+    color: #4ade80;
+    padding: 5px 14px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.add-more-btn {
+    position: sticky;
+    bottom: 16px;
+    margin-top: 20px;
+    width: 52px;
+    height: 52px;
+    border-radius: 50%;
+    border: none;
+    background: var(--primary-red);
+    color: #fff;
+    font-size: 20px;
+    cursor: pointer;
+    box-shadow: 0 8px 24px rgba(229, 50, 45, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.2s ease, background 0.2s ease;
+    flex-shrink: 0;
+}
+
+.add-more-btn:hover {
+    transform: scale(1.08);
+    background: var(--primary-dark);
+}
+
+.upload-area.drag-over {
+    border: 2px dashed var(--primary-red);
+    background: rgba(229, 50, 45, 0.08);
+    border-radius: 16px;
 }
 
 .continue-to-section {

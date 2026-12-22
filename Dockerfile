@@ -9,8 +9,12 @@ FROM eclipse-temurin:21-jre
 WORKDIR /app
 COPY --from=build /app/Backend/target/pdfai-backend-0.0.1-SNAPSHOT.jar app.jar
 
-# Install necessary libraries for Aspose and PDF processing
-RUN apt-get update && apt-get install -y libfontconfig1 && rm -rf /var/lib/apt/lists/*
+# Install necessary libraries and fonts for Aspose and PDF processing
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libfontconfig1 \
+    fonts-dejavu-core \
+    fonts-liberation \
+    && rm -rf /var/lib/apt/lists/*
 
 EXPOSE 8080
-ENTRYPOINT ["java", "-jar", "app.jar"]
+ENTRYPOINT ["java", "-Djava.awt.headless=true", "-jar", "app.jar"]
