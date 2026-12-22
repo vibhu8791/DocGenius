@@ -64,6 +64,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -71,6 +72,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -263,79 +265,282 @@ public class PdfService {
         return new ArrayList<>(pages);
     }
 
-    public String summarizePdf(MultipartFile file) {
-        if (file == null || file.isEmpty()) return "No file uploaded to summarize.";
+    private static final Set<String> SUMMARY_STOP_WORDS = new HashSet<>(Arrays.asList(
+            "the", "and", "for", "that", "this", "with", "from", "your", "have", "are", "was", "were",
+            "will", "been", "has", "had", "not", "but", "can", "all", "one", "more", "about", "which",
+            "their", "into", "than", "then", "also", "some", "such", "when", "where", "what", "who",
+            "they", "them", "its", "our", "out", "you", "his", "her", "she", "him", "may", "pdf", "page",
+            "any", "each", "other", "there", "these", "those", "very", "just", "over", "under", "after",
+            "before", "between", "through", "during", "while", "only", "both", "being", "does", "done",
+            "would", "could", "should", "must", "shall", "here", "make", "made", "used", "using"
+    ));
+
+    private static final Pattern KEY_FACT_PATTERN = Pattern.compile(
+            "(\\b\\d+(?:\\.\\d+)?%|\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b|https?://\\S+|\\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[-\\s,]*\\d{0,4}|\\b\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4}\\b|\\b\\d+(?:\\.\\d+)?\\s*/\\s*\\d+\\b|\\$\\s*\\d[\\d,.]*|\\bRs\\.?\\s*\\d[\\d,.]*|\\bINR\\s*\\d[\\d,.]*|\\b[A-Z]{2,}\\d{4,}[A-Z0-9]*\\b|\\b(?:19|20)\\d{2}\\b)",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    public Map<String, Object> summarizePdfDetails(MultipartFile file) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (file == null || file.isEmpty()) {
+            result.put("error", "No file uploaded to summarize.");
+            return result;
+        }
+        String fileName = file.getOriginalFilename() != null ? file.getOriginalFilename() : "document.pdf";
         try (PDDocument document = PDDocument.load(file.getInputStream())) {
             int pageCount = document.getNumberOfPages();
             PDFTextStripper stripper = new PDFTextStripper();
             stripper.setSortByPosition(true);
-            String rawText = stripper.getText(document);
 
-            if (rawText == null || rawText.trim().isEmpty()) {
-                return "No selectable text found in this PDF (" + pageCount + " pages). It may be a scanned image PDF.";
-            }
+            StringBuilder fullTextBuilder = new StringBuilder();
+            List<Map<String, Object>> pageDetails = new ArrayList<>();
+            List<Map<String, Object>> fullLines = new ArrayList<>();
+            LinkedHashSet<String> keyFacts = new LinkedHashSet<>();
 
-            String normalized = rawText.replaceAll("\\r?\\n+", " ").replaceAll("\\s+", " ").trim();
-            String[] words = normalized.split("\\s+");
-            int wordCount = words.length;
-
-            Set<String> stopWords = new HashSet<>(Arrays.asList(
-                    "the", "and", "for", "that", "this", "with", "from", "your", "have", "are", "was", "were",
-                    "will", "been", "has", "had", "not", "but", "can", "all", "one", "more", "about", "which",
-                    "their", "into", "than", "then", "also", "some", "such", "when", "where", "what", "who",
-                    "they", "them", "its", "our", "out", "you", "his", "her", "she", "him", "may", "pdf", "page"
-            ));
-
+            int totalWords = 0;
+            int totalChars = 0;
+            int totalSentences = 0;
+            List<String> allSentences = new ArrayList<>();
             Map<String, Integer> freq = new HashMap<>();
-            for (String w : words) {
-                String clean = w.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
-                if (clean.length() >= 4 && !stopWords.contains(clean) && !clean.matches("\\d+")) {
-                    freq.put(clean, freq.getOrDefault(clean, 0) + 1);
+
+            for (int p = 1; p <= pageCount; p++) {
+                stripper.setStartPage(p);
+                stripper.setEndPage(p);
+                String pageText = stripper.getText(document);
+                if (pageText == null) pageText = "";
+                fullTextBuilder.append(pageText).append("\n");
+
+                String[] rawLines = pageText.split("\\r?\\n");
+                List<String> cleanedLines = new ArrayList<>();
+                List<String> headings = new ArrayList<>();
+
+                for (String raw : rawLines) {
+                    String clean = raw.replaceAll("[\\t ]+", " ").trim();
+                    if (clean.isEmpty()) continue;
+                    cleanedLines.add(clean);
+
+                    Map<String, Object> lineEntry = new LinkedHashMap<>();
+                    lineEntry.put("page", p);
+                    lineEntry.put("text", clean);
+                    fullLines.add(lineEntry);
+
+                    if (clean.length() >= 3 && clean.length() <= 70 && looksLikeHeading(clean)) {
+                        headings.add(clean);
+                    }
+                    if (keyFacts.size() < 25 && KEY_FACT_PATTERN.matcher(clean).find() && clean.length() <= 220) {
+                        keyFacts.add("[Page " + p + "] " + clean);
+                    }
                 }
+
+                String pageNormalized = pageText.replaceAll("\\s+", " ").trim();
+                int pageWords = pageNormalized.isEmpty() ? 0 : pageNormalized.split("\\s+").length;
+                totalWords += pageWords;
+                totalChars += pageNormalized.length();
+
+                if (!pageNormalized.isEmpty()) {
+                    for (String w : pageNormalized.split("\\s+")) {
+                        String tok = w.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+                        if (tok.length() >= 4 && !SUMMARY_STOP_WORDS.contains(tok) && !tok.matches("\\d+")) {
+                            freq.put(tok, freq.getOrDefault(tok, 0) + 1);
+                        }
+                    }
+                }
+
+                String[] pageSentences = pageText.replaceAll("\\r?\\n+", "\n")
+                        .split("(?<=[.!?])\\s+|\\n+");
+                List<String> pageSentenceList = new ArrayList<>();
+                for (String s : pageSentences) {
+                    String sc = s.replaceAll("\\s+", " ").trim();
+                    if (sc.length() >= 2) {
+                        pageSentenceList.add(sc);
+                        if (sc.length() >= 20 && sc.length() <= 400) {
+                            allSentences.add(sc);
+                        }
+                        if (sc.split("\\s+").length >= 4) totalSentences++;
+                    }
+                }
+
+                // Cap per-page inline display only for gigantic 100-page books while keeping full detail for normal PDFs
+                List<String> displayLines = cleanedLines.size() > 60
+                        ? new ArrayList<>(cleanedLines.subList(0, 60))
+                        : cleanedLines;
+
+                String pageSummary = buildPageSummary(cleanedLines, pageWords, p);
+
+                Map<String, Object> pageObj = new LinkedHashMap<>();
+                pageObj.put("pageNumber", p);
+                pageObj.put("wordCount", pageWords);
+                pageObj.put("headings", headings.stream().distinct().limit(6).collect(Collectors.toList()));
+                pageObj.put("summary", pageSummary);
+                pageObj.put("lines", displayLines);
+                pageObj.put("totalLines", cleanedLines.size());
+                pageObj.put("truncated", cleanedLines.size() > 60);
+                pageDetails.add(pageObj);
             }
 
-            List<String> topKeywords = freq.entrySet().stream()
+            List<Map<String, Object>> keywords = freq.entrySet().stream()
                     .sorted((a, b) -> Integer.compare(b.getValue(), a.getValue()))
-                    .limit(6)
-                    .map(Map.Entry::getKey)
+                    .limit(15)
+                    .map(e -> {
+                        Map<String, Object> kw = new LinkedHashMap<>();
+                        kw.put("word", e.getKey());
+                        kw.put("count", e.getValue());
+                        return kw;
+                    })
                     .collect(Collectors.toList());
 
-            String[] sentences = rawText.replaceAll("\\r?\\n+", "\n")
-                    .split("(?<=[.!?])\\s+|\\n+");
-            List<String> candidates = new ArrayList<>();
-            for (String s : sentences) {
-                String clean = s.replaceAll("\\s+", " ").trim();
-                if (clean.length() >= 25 && clean.length() <= 320) {
-                    candidates.add(clean);
-                }
-            }
+            List<String> topKeywordNames = keywords.stream()
+                    .map(m -> String.valueOf(m.get("word")))
+                    .collect(Collectors.toList());
 
-            List<String> scored = candidates.stream()
+            // Pick up to 10 diverse high-scoring sentences for Executive Summary
+            List<String> executivePoints = allSentences.stream()
                     .distinct()
                     .sorted((a, b) -> Integer.compare(scoreSentence(b, freq), scoreSentence(a, freq)))
-                    .limit(6)
+                    .limit(10)
                     .collect(Collectors.toList());
 
-            StringBuilder sb = new StringBuilder();
-            sb.append("AI SUMMARY\n");
-            sb.append("Pages: ").append(pageCount).append(" | Words: ").append(wordCount).append("\n");
-            if (!topKeywords.isEmpty()) {
-                sb.append("Key Topics: ").append(String.join(", ", topKeywords)).append("\n");
-            }
-            sb.append("\n");
-            if (scored.isEmpty()) {
-                String snippet = normalized.length() > 900 ? normalized.substring(0, 900) + "..." : normalized;
-                sb.append("- ").append(snippet);
-            } else {
-                for (String s : scored) {
-                    sb.append("- ").append(s).append("\n");
+            // If document has very short/structured lines (e.g., certificate, form, resume), include all lines in executive summary
+            if (executivePoints.size() < 4) {
+                for (Map<String, Object> fl : fullLines) {
+                    String txt = String.valueOf(fl.get("text"));
+                    if (!executivePoints.contains(txt)) {
+                        executivePoints.add(txt);
+                    }
+                    if (executivePoints.size() >= 15) break;
                 }
             }
-            return sb.toString().trim();
+
+            int readingMinutes = Math.max(1, (int) Math.ceil(totalWords / 200.0));
+            boolean hasText = totalWords > 0;
+
+            String overview;
+            if (!hasText) {
+                overview = "This PDF contains " + pageCount + " page(s), but no selectable text could be extracted. It appears to be a scanned image or graphic-only PDF.";
+            } else {
+                String topicsSnippet = topKeywordNames.isEmpty()
+                        ? "general content"
+                        : String.join(", ", topKeywordNames.subList(0, Math.min(5, topKeywordNames.size())));
+                overview = "This " + pageCount + "-page document contains " + totalWords + " words across approximately "
+                        + Math.max(1, totalSentences) + " sentences (about " + readingMinutes + " min read). "
+                        + "It primarily focuses on: " + topicsSnippet + ".";
+            }
+
+            // Cap fullLines stored in JSON response at 800 lines for snappy frontend performance
+            List<Map<String, Object>> searchableLines = fullLines.size() > 800
+                    ? new ArrayList<>(fullLines.subList(0, 800))
+                    : fullLines;
+
+            result.put("fileName", fileName);
+            result.put("hasText", hasText);
+            result.put("pageCount", pageCount);
+            result.put("wordCount", totalWords);
+            result.put("charCount", totalChars);
+            result.put("sentenceCount", Math.max(hasText ? 1 : 0, totalSentences));
+            result.put("readingMinutes", hasText ? readingMinutes : 0);
+            result.put("overview", overview);
+            result.put("keywords", keywords);
+            result.put("executiveSummary", executivePoints);
+            result.put("keyFacts", new ArrayList<>(keyFacts));
+            result.put("pages", pageDetails);
+            result.put("fullLines", searchableLines);
+            return result;
         } catch (Exception e) {
             e.printStackTrace();
-            return "Summary Failed: " + e.getMessage();
+            result.put("error", "Summary Failed: " + e.getMessage());
+            return result;
         }
+    }
+
+    private boolean looksLikeHeading(String line) {
+        if (line.endsWith(".") || line.endsWith(",")) return false;
+        int alpha = 0;
+        int upper = 0;
+        for (char c : line.toCharArray()) {
+            if (Character.isLetter(c)) {
+                alpha++;
+                if (Character.isUpperCase(c)) upper++;
+            }
+        }
+        if (alpha < 3) return false;
+        boolean mostlyCaps = (upper / (double) alpha) >= 0.7;
+        boolean endsWithColon = line.endsWith(":");
+        boolean numberedHeading = line.matches("^\\d+(\\.\\d+)*[.)]?\\s+[A-Z].*");
+        return mostlyCaps || endsWithColon || numberedHeading;
+    }
+
+    private String buildPageSummary(List<String> lines, int wordCount, int pageNum) {
+        if (lines.isEmpty() || wordCount == 0) {
+            return "Page " + pageNum + " has no selectable text (likely an image, diagram, or blank page).";
+        }
+        String joined = String.join(" ", lines);
+        if (joined.length() <= 380) {
+            return "Page " + pageNum + " (" + wordCount + " words) contains: " + joined;
+        }
+        return "Page " + pageNum + " (" + wordCount + " words) covers " + lines.size()
+                + " text entries, starting with: \"" + joined.substring(0, 320).trim() + "...\"";
+    }
+
+    @SuppressWarnings("unchecked")
+    public String summarizePdf(MultipartFile file) {
+        Map<String, Object> details = summarizePdfDetails(file);
+        if (details.containsKey("error")) {
+            return String.valueOf(details.get("error"));
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("DETAILED PDF SUMMARY REPORT\n");
+        sb.append("Document: ").append(details.get("fileName")).append("\n");
+        sb.append("Pages: ").append(details.get("pageCount"))
+                .append(" | Words: ").append(details.get("wordCount"))
+                .append(" | Sentences: ").append(details.get("sentenceCount"))
+                .append(" | Reading Time: ").append(details.get("readingMinutes")).append(" min\n\n");
+
+        sb.append("OVERVIEW\n");
+        sb.append(details.get("overview")).append("\n\n");
+
+        List<Map<String, Object>> keywords = (List<Map<String, Object>>) details.get("keywords");
+        if (keywords != null && !keywords.isEmpty()) {
+            sb.append("KEY TOPICS\n");
+            sb.append(keywords.stream()
+                    .map(k -> k.get("word") + " (" + k.get("count") + ")")
+                    .collect(Collectors.joining(", "))).append("\n\n");
+        }
+
+        List<String> exec = (List<String>) details.get("executiveSummary");
+        if (exec != null && !exec.isEmpty()) {
+            sb.append("KEY HIGHLIGHTS\n");
+            for (String point : exec) {
+                sb.append("- ").append(point).append("\n");
+            }
+            sb.append("\n");
+        }
+
+        List<String> facts = (List<String>) details.get("keyFacts");
+        if (facts != null && !facts.isEmpty()) {
+            sb.append("KEY NUMBERS, DATES & IMPORTANT DETAILS\n");
+            for (String f : facts) {
+                sb.append("- ").append(f).append("\n");
+            }
+            sb.append("\n");
+        }
+
+        List<Map<String, Object>> pages = (List<Map<String, Object>>) details.get("pages");
+        if (pages != null && !pages.isEmpty()) {
+            sb.append("DETAILED PAGE-BY-PAGE BREAKDOWN\n");
+            for (Map<String, Object> pg : pages) {
+                sb.append("\n--- PAGE ").append(pg.get("pageNumber"))
+                        .append(" (").append(pg.get("wordCount")).append(" words) ---\n");
+                sb.append(pg.get("summary")).append("\n");
+                List<String> lines = (List<String>) pg.get("lines");
+                if (lines != null && !lines.isEmpty()) {
+                    for (String line : lines) {
+                        sb.append("  * ").append(line).append("\n");
+                    }
+                }
+            }
+        }
+        return sb.toString().trim();
     }
 
     private int scoreSentence(String sentence, Map<String, Integer> freq) {

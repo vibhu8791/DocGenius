@@ -73,6 +73,12 @@ public class PdfController {
         return ResponseEntity.ok(summary);
     }
 
+    @PostMapping("/summarize-details")
+    public ResponseEntity<java.util.Map<String, Object>> summarizePdfDetails(@RequestParam("file") MultipartFile file) {
+        java.util.Map<String, Object> details = pdfService.summarizePdfDetails(file);
+        return ResponseEntity.ok(details);
+    }
+
     @PostMapping("/word-to-pdf")
     public ResponseEntity<byte[]> wordToPdf(@RequestParam("file") MultipartFile file) {
         byte[] pdfBytes = pdfService.convertWordToPdf(file);
