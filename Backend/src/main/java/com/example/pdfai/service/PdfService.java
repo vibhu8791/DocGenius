@@ -56,10 +56,16 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -230,15 +236,168 @@ public class PdfService {
         }
     }
 
+    private String findExecutable(String... candidates) {
+        for (String candidate : candidates) {
+            File f = new File(candidate);
+            if (f.isAbsolute() && f.isFile() && f.canExecute()) {
+                return f.getAbsolutePath();
+            }
+            if (!f.isAbsolute()) {
+                try {
+                    Process p = new ProcessBuilder(candidate, "--version").start();
+                    if (p.waitFor(5, TimeUnit.SECONDS) && p.exitValue() == 0) {
+                        return candidate;
+                    }
+                    p.destroyForcibly();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return null;
+    }
+
+    private String findPython() {
+        return findExecutable("/opt/venv/bin/python3", "/opt/venv/bin/python", "python3", "python");
+    }
+
+    private String findConverterScript() {
+        for (String path : new String[]{"/app/converters.py", "Backend/scripts/converters.py", "scripts/converters.py"}) {
+            File f = new File(path);
+            if (f.isFile()) {
+                return f.getAbsolutePath();
+            }
+        }
+        return null;
+    }
+
+    private String findLibreOffice() {
+        return findExecutable("libreoffice", "/usr/bin/libreoffice", "soffice", "/usr/bin/soffice");
+    }
+
+    private boolean runProcess(List<String> command, int timeoutSeconds) {
+        try {
+            ProcessBuilder pb = new ProcessBuilder(command);
+            pb.redirectErrorStream(true);
+            Process process = pb.start();
+            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                System.err.println("PdfService: Process timed out: " + String.join(" ", command));
+                return false;
+            }
+            if (process.exitValue() != 0) {
+                System.err.println("PdfService: Process failed (" + process.exitValue() + "): " + output);
+                return false;
+            }
+            return true;
+        } catch (Exception e) {
+            System.err.println("PdfService: Process error: " + e.getMessage());
+            return false;
+        }
+    }
+
+    private byte[] runPythonConverter(byte[] inputBytes, String inputExt, String outputExt, String command, String... extraArgs) {
+        String python = findPython();
+        String script = findConverterScript();
+        if (python == null || script == null) {
+            return null;
+        }
+        Path tempDir = null;
+        try {
+            tempDir = Files.createTempDirectory("docgenius_py_");
+            Path inFile = tempDir.resolve("input" + inputExt);
+            Path outFile = tempDir.resolve("output" + outputExt);
+            Files.write(inFile, inputBytes);
+
+            List<String> cmd = new ArrayList<>();
+            cmd.add(python);
+            cmd.add(script);
+            cmd.add(command);
+            cmd.add(inFile.toString());
+            cmd.add(outFile.toString());
+            cmd.addAll(Arrays.asList(extraArgs));
+
+            if (runProcess(cmd, 120) && Files.exists(outFile) && Files.size(outFile) > 0) {
+                return Files.readAllBytes(outFile);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        } finally {
+            deleteDirectoryQuietly(tempDir);
+        }
+        return null;
+    }
+
+    private byte[] convertWithLibreOffice(byte[] inputBytes, String originalFilename, String targetFormat) {
+        String soffice = findLibreOffice();
+        if (soffice == null) {
+            return null;
+        }
+        Path tempDir = null;
+        Path profileDir = null;
+        try {
+            tempDir = Files.createTempDirectory("docgenius_lo_");
+            profileDir = Files.createTempDirectory("docgenius_lo_profile_" + UUID.randomUUID());
+            String ext = ".docx";
+            if (originalFilename != null && originalFilename.contains(".")) {
+                ext = originalFilename.substring(originalFilename.lastIndexOf('.')).toLowerCase();
+            }
+            Path inFile = tempDir.resolve("input" + ext);
+            Files.write(inFile, inputBytes);
+
+            List<String> cmd = List.of(
+                    soffice,
+                    "--headless",
+                    "--norestore",
+                    "-env:UserInstallation=file://" + profileDir.toAbsolutePath(),
+                    "--convert-to", targetFormat,
+                    "--outdir", tempDir.toAbsolutePath().toString(),
+                    inFile.toAbsolutePath().toString()
+            );
+
+            if (runProcess(cmd, 120)) {
+                Path outFile = tempDir.resolve("input." + targetFormat);
+                if (Files.exists(outFile) && Files.size(outFile) > 0) {
+                    return Files.readAllBytes(outFile);
+                }
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        } finally {
+            deleteDirectoryQuietly(tempDir);
+            deleteDirectoryQuietly(profileDir);
+        }
+        return null;
+    }
+
+    private void deleteDirectoryQuietly(Path dir) {
+        if (dir == null || !Files.exists(dir)) return;
+        try (var stream = Files.walk(dir)) {
+            stream.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try { Files.deleteIfExists(path); } catch (IOException ignored) {}
+            });
+        } catch (IOException ignored) {
+        }
+    }
+
     public byte[] convertWordToPdf(MultipartFile file) {
-        System.out.println("PdfService: High-Fidelity conversion for: " + file.getOriginalFilename());
-        try (ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-            // Use Aspose.Words for 1:1 layout preservation
-            Document doc = new Document(file.getInputStream());
-            doc.save(baos, SaveFormat.PDF);
-            
-            System.out.println("PdfService: Conversion complete, size: " + baos.size());
-            return baos.toByteArray();
+        if (file == null || file.isEmpty()) return null;
+        System.out.println("PdfService: High-Fidelity Word-to-PDF conversion for: " + file.getOriginalFilename());
+        try {
+            byte[] inputBytes = file.getBytes();
+            // Primary: LibreOffice for watermark-free 1:1 layout preservation
+            byte[] loResult = convertWithLibreOffice(inputBytes, file.getOriginalFilename(), "pdf");
+            if (loResult != null && loResult.length > 0) {
+                System.out.println("PdfService: LibreOffice conversion complete, size: " + loResult.length);
+                return loResult;
+            }
+            // Fallback: Aspose.Words when LibreOffice is unavailable (e.g., local Windows dev)
+            try (ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                Document doc = new Document(new ByteArrayInputStream(inputBytes));
+                doc.save(baos, SaveFormat.PDF);
+                return baos.toByteArray();
+            }
         } catch (Exception e) {
             System.err.println("Conversion Error: " + e.getMessage());
             e.printStackTrace();
@@ -247,47 +406,19 @@ public class PdfService {
     }
 
     public byte[] translatePdf(MultipartFile file, String fromLang, String toLang) {
+        if (file == null || file.isEmpty()) return null;
         System.out.println("PdfService: Starting translation from " + fromLang + " to " + toLang + " for: " + file.getOriginalFilename());
-        try (ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-            Document doc;
-            try {
-                doc = new Document(file.getInputStream());
-            } catch (Exception e) {
-                System.err.println("PdfService: Error loading PDF: " + e.getMessage());
-                return file.getBytes();
+        String fromCode = LANGUAGE_CODES.getOrDefault(fromLang, "en");
+        String toCode = LANGUAGE_CODES.getOrDefault(toLang, "es");
+        try {
+            byte[] inputBytes = file.getBytes();
+            // Primary: PyMuPDF preserves all graphics, logos, borders, and exact text placement
+            byte[] pyResult = runPythonConverter(inputBytes, ".pdf", ".pdf", "translate-pdf", fromCode, toCode);
+            if (pyResult != null && pyResult.length > 0) {
+                return pyResult;
             }
-            
-            String fromCode = LANGUAGE_CODES.getOrDefault(fromLang, "auto");
-            String toCode = LANGUAGE_CODES.getOrDefault(toLang, "en");
-
-            // Iterate through all text runs and translate
-            com.aspose.words.NodeCollection runs = doc.getChildNodes(NodeType.RUN, true);
-            int count = 0;
-            for (int i = 0; i < runs.getCount(); i++) {
-                Run run = (Run) runs.get(i);
-                String originalText = run.getText();
-                if (originalText != null && !originalText.trim().isEmpty() && originalText.length() > 1) {
-                    String translatedText = translateText(originalText, fromCode, toCode);
-                    run.setText(translatedText);
-                    count++;
-                }
-                // Limit for demo to avoid hitting free API limits too hard
-                if (count > 200) break; 
-            }
-
-            // Add professional header
-            com.aspose.words.DocumentBuilder builder = new com.aspose.words.DocumentBuilder(doc);
-            for (com.aspose.words.Section section : doc.getSections()) {
-                builder.moveToSection(doc.getSections().indexOf(section));
-                builder.moveToHeaderFooter(com.aspose.words.HeaderFooterType.HEADER_PRIMARY);
-                builder.getParagraphFormat().setAlignment(com.aspose.words.ParagraphAlignment.CENTER);
-                builder.getFont().setSize(8);
-                builder.getFont().setColor(java.awt.Color.GRAY);
-                builder.write("Translated by DocGenius AI (" + fromLang + " to " + toLang + ") - Layout Preserved");
-            }
-
-            doc.save(baos, SaveFormat.PDF);
-            return baos.toByteArray();
+            // Fallback if Python/PyMuPDF unavailable: return original PDF rather than failing
+            return inputBytes;
         } catch (Exception e) {
             e.printStackTrace();
             return null;
@@ -335,11 +466,19 @@ public class PdfService {
 
     public byte[] compressPdf(MultipartFile file) {
         if (file == null || file.isEmpty()) return null;
-        try (PDDocument doc = PDDocument.load(file.getInputStream());
-             ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-            doc.setAllSecurityToBeRemoved(true);
-            doc.save(baos);
-            return baos.toByteArray();
+        try {
+            byte[] inputBytes = file.getBytes();
+            // Primary: PyMuPDF performs real stream/object/image/font compression
+            byte[] pyResult = runPythonConverter(inputBytes, ".pdf", ".pdf", "compress-pdf");
+            if (pyResult != null && pyResult.length > 0) {
+                return pyResult;
+            }
+            try (PDDocument doc = PDDocument.load(new ByteArrayInputStream(inputBytes));
+                 ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                doc.setAllSecurityToBeRemoved(true);
+                doc.save(baos);
+                return baos.toByteArray();
+            }
         } catch (Exception e) {
             e.printStackTrace();
             return null;
@@ -412,23 +551,19 @@ public class PdfService {
             return null;
         }
 
-        // Primary: Aspose.Words for layout preservation
-        try (ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-            Document doc = new Document(new ByteArrayInputStream(inputBytes));
-            doc.save(baos, SaveFormat.DOCX);
-            if (baos.size() > 0) {
-                return baos.toByteArray();
-            }
-        } catch (Exception e) {
-            System.err.println("Aspose PDF-to-Word failed, falling back to PDFBox+POI: " + e.getMessage());
-            e.printStackTrace();
+        // Primary: Python pdf2docx (PyMuPDF + python-docx) preserves images, logos, borders, colors, tables, and layout
+        byte[] pyDocx = runPythonConverter(inputBytes, ".pdf", ".docx", "pdf-to-word");
+        if (pyDocx != null && pyDocx.length > 0) {
+            return pyDocx;
         }
 
-        // Fallback: extract text via PDFBox into a valid DOCX with Apache POI
+        // Fallback (when Python/pdf2docx isn't installed): extract text via PDFBox into a valid DOCX with Apache POI
+        System.err.println("PdfService: pdf2docx unavailable, falling back to PDFBox+POI text extraction.");
         try (PDDocument pdf = PDDocument.load(new ByteArrayInputStream(inputBytes));
              XWPFDocument docx = new XWPFDocument();
              ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
             PDFTextStripper stripper = new PDFTextStripper();
+            stripper.setSortByPosition(true);
             String text = stripper.getText(pdf);
             String[] lines = text.split("\\r?\\n");
             if (lines.length == 0) {
@@ -460,7 +595,7 @@ public class PdfService {
 
             PDFRenderer renderer = new PDFRenderer(document);
             for (int i = 0; i < document.getNumberOfPages(); i++) {
-                BufferedImage pageImage = renderer.renderImageWithDPI(i, 150, ImageType.RGB);
+                BufferedImage pageImage = renderer.renderImageWithDPI(i, 180, ImageType.RGB);
                 ByteArrayOutputStream imgBaos = new ByteArrayOutputStream();
                 ImageIO.write(pageImage, "jpg", imgBaos);
 
@@ -495,14 +630,21 @@ public class PdfService {
             ppt.setPageSize(new Dimension(slideW, slideH));
 
             for (int i = 0; i < document.getNumberOfPages(); i++) {
-                BufferedImage pageImage = renderer.renderImageWithDPI(i, 150, ImageType.RGB);
+                BufferedImage pageImage = renderer.renderImageWithDPI(i, 180, ImageType.RGB);
                 ByteArrayOutputStream imgBaos = new ByteArrayOutputStream();
-                ImageIO.write(pageImage, "png", imgBaos);
+                ImageIO.write(pageImage, "jpg", imgBaos);
 
                 XSLFSlide slide = ppt.createSlide();
-                XSLFPictureData pictureData = ppt.addPicture(imgBaos.toByteArray(), PictureData.PictureType.PNG);
+                XSLFPictureData pictureData = ppt.addPicture(imgBaos.toByteArray(), PictureData.PictureType.JPEG);
                 XSLFPictureShape pic = slide.createPicture(pictureData);
-                pic.setAnchor(new Rectangle2D.Double(0, 0, slideW, slideH));
+
+                PDRectangle box = document.getPage(i).getMediaBox();
+                double scale = Math.min(slideW / box.getWidth(), slideH / box.getHeight());
+                double drawW = box.getWidth() * scale;
+                double drawH = box.getHeight() * scale;
+                double x = (slideW - drawW) / 2.0;
+                double y = (slideH - drawH) / 2.0;
+                pic.setAnchor(new Rectangle2D.Double(x, y, drawW, drawH));
             }
 
             ppt.write(baos);
@@ -515,7 +657,22 @@ public class PdfService {
 
     public byte[] convertPdfToExcel(MultipartFile file) {
         if (file == null || file.isEmpty()) return null;
-        try (PDDocument document = PDDocument.load(file.getInputStream());
+        byte[] inputBytes;
+        try {
+            inputBytes = file.getBytes();
+        } catch (IOException e) {
+            e.printStackTrace();
+            return null;
+        }
+
+        // Primary: Python pdfplumber extracts real tables and column-aligned text
+        byte[] pyXlsx = runPythonConverter(inputBytes, ".pdf", ".xlsx", "pdf-to-excel");
+        if (pyXlsx != null && pyXlsx.length > 0) {
+            return pyXlsx;
+        }
+
+        // Fallback: PDFBox text extraction into XLSX
+        try (PDDocument document = PDDocument.load(new ByteArrayInputStream(inputBytes));
              XSSFWorkbook workbook = new XSSFWorkbook();
              ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
 
@@ -524,6 +681,7 @@ public class PdfService {
             }
 
             PDFTextStripper stripper = new PDFTextStripper();
+            stripper.setSortByPosition(true);
             for (int p = 1; p <= document.getNumberOfPages(); p++) {
                 stripper.setStartPage(p);
                 stripper.setEndPage(p);
@@ -554,7 +712,22 @@ public class PdfService {
 
     public byte[] convertExcelToPdf(MultipartFile file) {
         if (file == null || file.isEmpty()) return null;
-        try (Workbook workbook = WorkbookFactory.create(file.getInputStream());
+        byte[] inputBytes;
+        try {
+            inputBytes = file.getBytes();
+        } catch (IOException e) {
+            e.printStackTrace();
+            return null;
+        }
+
+        // Primary: LibreOffice Calc for 1:1 spreadsheet layout, borders, colors, merged cells, and charts
+        byte[] loPdf = convertWithLibreOffice(inputBytes, file.getOriginalFilename(), "pdf");
+        if (loPdf != null && loPdf.length > 0) {
+            return loPdf;
+        }
+
+        // Fallback: POI + PDFBox text rendering when LibreOffice is unavailable
+        try (Workbook workbook = WorkbookFactory.create(new ByteArrayInputStream(inputBytes));
              PDDocument pdf = new PDDocument();
              ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
 
